@@ -1,0 +1,59 @@
+@startuml iot_use_case
+skinparam defaultFontName "DejaVu Sans"
+skinparam defaultFontSize 12
+skinparam shadowing false
+skinparam monochrome true
+skinparam actorStyle awesome
+left to right direction
+
+actor "Сервісний інженер" as Eng
+actor "Оператор складу" as Op
+actor "Сервер DeskPick" as Srv
+actor "Таймер\n(цикл опитування)" as Tm
+
+rectangle "IoT-клієнт DeskPick (Raspberry Pi)" {
+  usecase "Ініціалізувати пристрій\n(адреса сервера, ключ)" as U1
+  usecase "Переглянути та змінити\nналаштування" as U2
+  usecase "Перевірити налаштування\n(діапазони, HTTPS)" as U2a
+  usecase "Виконати самоперевірку" as U3
+  usecase "Переглянути стан робота" as U4
+  usecase "Перемістити голівку\nвручну (jog)" as U5
+  usecase "Перевірити рух\n(зона, заборонені області)" as U5a
+  usecase "Аварійно зупинити" as U6
+  usecase "Відновити роботу\nпісля зупинки" as U7
+  usecase "Відкалібрувати осі" as U8
+  usecase "Виконати роботозавдання" as U9
+  usecase "Перевірити мітку комірки\nкамерою" as U9a
+  usecase "Порахувати одиниці\nдатчиком відстані" as U9b
+  usecase "Захопити одиницю\n(з повторами)" as U9c
+  usecase "Надіслати звіт\nз траєкторією" as U9d
+  usecase "Контролювати безпеку\nпід час руху" as U10
+  usecase "Надсилати телеметрію\nта події" as U11
+  usecase "Буферизувати дані\nбез зв'язку" as U12
+}
+
+Eng --> U1
+Eng --> U2
+Eng --> U3
+Eng --> U4
+Eng --> U5
+Eng --> U8
+Op --> U6
+Op --> U7
+Op --> U4
+Srv --> U9 : видає завдання
+Srv --> U8 : запит калібрування
+Tm --> U11
+Tm --> U9
+
+U2 ..> U2a : <<include>>
+U5 ..> U5a : <<include>>
+U9 ..> U9a : <<include>>
+U9 ..> U9b : <<include>>
+U9 ..> U9c : <<include>>
+U9 ..> U9d : <<include>>
+U9 ..> U10 : <<include>>
+U5 ..> U10 : <<include>>
+U12 ..> U11 : <<extend>>
+U6 ..> U11 : <<include>>
+@enduml

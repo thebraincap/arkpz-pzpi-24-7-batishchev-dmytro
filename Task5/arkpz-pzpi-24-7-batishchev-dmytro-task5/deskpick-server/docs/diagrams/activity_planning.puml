@@ -1,0 +1,69 @@
+@startuml activity_planning
+skinparam defaultFontName "DejaVu Sans"
+skinparam defaultFontSize 12
+skinparam ActivityBackgroundColor #FFFFFF
+skinparam ActivityBorderColor #333333
+skinparam ArrowColor #333333
+title Діаграма діяльності: планування та виконання замовлення
+
+|Менеджер (веб-клієнт)|
+start
+:Запит POST /warehouses/{id}/plan-next;
+|Сервер DeskPick|
+:Обчислити для кожного нового замовлення
+S = w1·P + w2·U + w3·A;
+:Перевірити достатність залишків;
+:Упорядкувати чергу
+(спочатку можливі до виконання, далі за S);
+if (Є замовлення з достатніми залишками?) then (ні)
+  :Відповідь 204 No Content;
+  stop
+else (так)
+endif
+:Обрати робота: вільний, без аварійної зупинки,
+вантажопідйомність ≥ маси одиниці, найменше навантаження;
+:Зарезервувати товар у комірках
+(SELECT … FOR UPDATE);
+if (Залишків достатньо?) then (ні)
+  :Статус замовлення «awaiting_stock»;
+  :Помилка 400 insufficient_stock;
+  stop
+else (так)
+endif
+:Розбити рядки відбору на рейси
+(First Fit Decreasing за max_payload_g);
+if (Одиниця товару важча за вантажопідйомність?) then (так)
+  :Відкат резервів, помилка 400 item_too_heavy;
+  stop
+else (ні)
+endif
+repeat
+  :Побудувати маршрут методом найближчого сусіда
+  (метрика Чебишова t = max(|Δx|,|Δy|)/v);
+  :Покращити маршрут 2-opt;
+  :Оцінити довжину й тривалість рейсу;
+  :Створити роботозавдання з кроками
+  у порядку маршруту;
+repeat while (Є ще рейси?) is (так) not (ні)
+:Статус замовлення «queued», запис в аудит;
+:Відповідь 200: рейси, економія часу, задачі;
+|IoT-клієнт (Raspberry Pi)|
+:GET /device/tasks/next → POST start;
+:Сканування міток, рух маніпулятора;
+:POST /device/executions/{id}/finish
+(результат, траєкторія);
+|Сервер DeskPick|
+if (Результат = success?) then (так)
+  :Списати залишки, крок «done»;
+  if (Інші рейси замовлення завершено?) then (так)
+    :Замовлення «picked»;
+  else (ні)
+    :Замовлення «in_progress»;
+  endif
+else (ні)
+  :Зняти резерви, замовлення «failed»;
+  :Сформувати пояснення за правилами;
+endif
+:Робот «idle», архів виконання і траєкторії;
+stop
+@enduml

@@ -1,0 +1,15 @@
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.env
+certs/
+*.key
+*.crt
+secrets.json
+.deskpick-iot/
+outbox.sqlite3*
+backups/
+media/
+*.zip

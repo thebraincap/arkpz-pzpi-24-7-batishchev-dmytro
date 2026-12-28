@@ -1,0 +1,9 @@
+.git
+.venv
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.env
+backups
+media
+docs/diagrams/*.png

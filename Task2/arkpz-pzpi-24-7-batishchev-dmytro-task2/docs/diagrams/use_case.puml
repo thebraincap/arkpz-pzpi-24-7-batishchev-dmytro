@@ -1,0 +1,69 @@
+@startuml use_case
+skinparam defaultFontName "DejaVu Sans"
+skinparam defaultFontSize 12
+skinparam shadowing false
+skinparam actorStyle awesome
+left to right direction
+
+actor "Оператор\n(мобільний застосунок)" as Op
+actor "Менеджер складу\n(веб-клієнт)" as Mgr
+actor "Адміністратор" as Adm
+actor "IoT-клієнт\n(Raspberry Pi)" as Bot
+Mgr -|> Op
+Adm -|> Mgr
+
+rectangle "Серверна частина DeskPick" {
+  usecase "Увійти, оновити токени,\nзмінити профіль" as UC1
+  usecase "Переглянути схему складу,\nкомірки та залишки" as UC2
+  usecase "Сканувати місце зберігання" as UC3
+  usecase "Розмістити товар у комірці" as UC4
+  usecase "Створити, змінити,\nскасувати замовлення" as UC5
+  usecase "Підтвердити фізичну\nкомплектацію" as UC6
+  usecase "Зафіксувати розбіжність\nз фото" as UC7
+  usecase "Запустити калібрування" as UC8
+  usecase "Переглянути чергу,\nстан робота, телеметрію" as UC9
+  usecase "Керувати складами,\nтоварами, роботами" as UC10
+  usecase "Створити роботозавдання" as UC11
+  usecase "Перепризначити\nзавдання вручну" as UC12
+  usecase "Переглянути архів виконань,\nтраєкторій і сканувань" as UC13
+  usecase "Отримати звіт виконання" as UC14
+  usecase "Закрити розбіжність" as UC15
+  usecase "Керувати користувачами\nта ролями" as UC16
+  usecase "Автентифікуватися\nключем пристрою" as UC20
+  usecase "Отримати конфігурацію\n(дозволена зона рухів)" as UC21
+  usecase "Надіслати телеметрію" as UC22
+  usecase "Отримати й виконати\nзавдання, надіслати траєкторію" as UC23
+  usecase "Надіслати кадр сканування" as UC24
+  usecase "Повідомити про апаратну\nзупинку чи порушення зони" as UC25
+  usecase "Виконати калібрування\nі звітувати" as UC26
+}
+
+Op --> UC1
+Op --> UC2
+Op --> UC3
+Op --> UC4
+Op --> UC5
+Op --> UC6
+Op --> UC7
+Op --> UC8
+Op --> UC9
+Mgr --> UC10
+Mgr --> UC11
+Mgr --> UC12
+Mgr --> UC13
+Mgr --> UC14
+Mgr --> UC15
+Adm --> UC16
+UC21 <-- Bot
+UC22 <-- Bot
+UC23 <-- Bot
+UC24 <-- Bot
+UC25 <-- Bot
+UC26 <-- Bot
+UC21 ..> UC20 : <<include>>
+UC22 ..> UC20 : <<include>>
+UC23 ..> UC20 : <<include>>
+UC24 ..> UC20 : <<include>>
+UC25 ..> UC20 : <<include>>
+UC26 ..> UC20 : <<include>>
+@enduml

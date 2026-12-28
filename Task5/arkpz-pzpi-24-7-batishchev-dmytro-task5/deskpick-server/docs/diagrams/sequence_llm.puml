@@ -1,0 +1,39 @@
+@startuml sequence_llm
+skinparam defaultFontName "DejaVu Sans"
+skinparam defaultFontSize 11
+skinparam sequenceMessageAlign left
+skinparam monochrome true
+autonumber
+title Діаграма взаємодії: пояснення невдалого комплектування (LLM)
+
+actor "Менеджер" as M
+participant "Веб-клієнт" as W
+participant "API\n(planning.py)" as API
+participant "Explainer" as EX
+database "PostgreSQL" as DB
+participant "Anthropic API\n(Claude)" as LLM
+
+M -> W : відкрити виконання #2, «Пояснити»
+W -> API : POST /executions/2/explain\nAccept-Language: uk
+API -> DB : SELECT task_executions, task_steps
+API -> DB : SELECT robot_events, telemetry_records\n(у вікні виконання), discrepancies
+API -> API : failure_facts() – лише технічні дані
+API -> EX : explain(facts, "uk")
+alt LLM увімкнено і задано ANTHROPIC_API_KEY
+  EX -> LLM : messages.create(model, system, facts JSON,\nthinking adaptive, effort low, fallbacks)
+  alt stop_reason = end_turn
+    LLM --> EX : текст пояснення
+    EX --> API : Explanation(source="llm")
+  else відмова / помилка мережі / 429 / 5xx
+    LLM --> EX : refusal або виняток
+    EX -> EX : rule_based_text(facts, "uk")
+    EX --> API : Explanation(source="rules")
+  end
+else LLM недоступна
+  EX -> EX : rule_based_text(facts, "uk")
+  EX --> API : Explanation(source="rules")
+end
+API -> DB : UPDATE task_executions SET explanation\nCOMMIT
+API --> W : 200 {text, source, model, facts}
+W --> M : пояснення причини та рекомендації
+@enduml

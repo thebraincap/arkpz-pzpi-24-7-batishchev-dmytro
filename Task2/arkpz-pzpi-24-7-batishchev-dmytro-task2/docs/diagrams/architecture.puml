@@ -1,0 +1,45 @@
+@startuml architecture
+skinparam defaultFontName "DejaVu Sans"
+skinparam defaultFontSize 12
+skinparam shadowing false
+skinparam componentStyle rectangle
+
+actor "Менеджер" as Mgr
+actor "Оператор" as Op
+node "Веб-клієнт (наступний випуск)" {
+  [React: схема складу, черга,\nстан робота, звіти] as Web
+}
+node "Смартфон Android" {
+  [Kotlin: сканування, підтвердження,\nфото розбіжностей, калібрування] as Mobile
+}
+node "Маніпулятор (Raspberry Pi)" {
+  [IoT-клієнт Python:\nдозволені рухи, контроль зони] as IoT
+  [Камера, датчик відстані,\nкінцеві вимикачі, приводи,\nкнопка апаратної зупинки] as HW
+}
+node "Сервер (Docker)" {
+  package "DeskPick API (FastAPI)" {
+    [Маршрути REST API /api/v1] as Routers
+    [Залежності: JWT, ролі,\nключ пристрою, мова] as Deps
+    [Репозиторії\n(доступ до даних)] as Repos
+    [Схеми Pydantic] as Schemas
+    [Сховище зображень] as Media
+    [Планувальник і LLM-пояснення\n(ЛР3)] as Logic #EEEEEE
+  }
+  database "PostgreSQL 16" as DB
+}
+cloud "LLM API (ЛР3)" as LLM #EEEEEE
+
+Mgr --> Web
+Op --> Mobile
+Web --> Routers : HTTPS, JSON, JWT
+Mobile --> Routers : HTTPS, JSON, multipart, JWT
+IoT --> Routers : HTTPS, JSON,\nX-Device-Key
+IoT --> HW : GPIO, CSI
+Routers --> Deps
+Routers --> Schemas
+Routers --> Repos
+Routers --> Media
+Repos --> DB : SQL (SQLAlchemy, psycopg)
+Logic ..> Repos
+Logic ..> LLM
+@enduml

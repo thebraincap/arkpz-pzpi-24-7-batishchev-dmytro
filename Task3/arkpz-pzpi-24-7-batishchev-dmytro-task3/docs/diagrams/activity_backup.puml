@@ -1,0 +1,53 @@
+@startuml activity_backup
+skinparam defaultFontName "DejaVu Sans"
+skinparam defaultFontSize 12
+skinparam ActivityBackgroundColor #FFFFFF
+skinparam ActivityBorderColor #333333
+skinparam ArrowColor #333333
+title Діаграма діяльності: відновлення бази даних з резервної копії
+
+|Адміністратор|
+start
+:POST /admin/backups/{name}/restore?confirm=true;
+|Сервер DeskPick|
+if (Роль = admin?) then (ні)
+  :403 forbidden;
+  stop
+else (так)
+endif
+if (confirm = true?) then (ні)
+  :400 restore_not_confirmed;
+  stop
+else (так)
+endif
+if (Ім'я відповідає шаблону і файл існує?) then (ні)
+  :400 invalid_backup / 404 not_found;
+  stop
+else (так)
+endif
+:Розпакувати gzip, розібрати JSON;
+if (Сигнатура, версія та перелік таблиць коректні?) then (ні)
+  :400 invalid_backup;
+  stop
+else (так)
+endif
+:Створити страхувальну копію «pre-restore»;
+:Почати транзакцію;
+:TRUNCATE усіх таблиць RESTART IDENTITY;
+repeat
+  :Вставити рядки таблиці
+  (порядок залежностей зовнішніх ключів);
+  :Синхронізувати послідовність id (setval);
+repeat while (Є ще таблиці?) is (так) not (ні)
+if (Помилка під час вставлення?) then (так)
+  :ROLLBACK – дані залишаються без змін;
+  :500 / 409 з описом;
+  stop
+else (ні)
+  :COMMIT;
+endif
+:Запис «restore» у журнал аудиту;
+:Відповідь 200: кількість рядків за таблицями,
+ім'я страхувальної копії;
+stop
+@enduml

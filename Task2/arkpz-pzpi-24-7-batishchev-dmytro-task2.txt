@@ -1,0 +1,1262 @@
+МІНІСТЕРСТВО ОСВІТИ І НАУКИ УКРАЇНИ
+ХАРКІВСЬКИЙ НАЦІОНАЛЬНИЙ УНІВЕРСИТЕТ РАДІОЕЛЕКТРОНІКИ
+
+Кафедра програмної інженерії
+
+ЗВІТ
+з лабораторної роботи № 2
+з дисципліни «Аналіз та рефакторинг коду»
+на тему: «Розробка бази даних для серверної частини програмної системи та прикладного програмного інтерфейсу (API)»
+
+Виконав: | Перевірив:
+ст. гр. ПЗПІ-24-7 | ст. викладач кафедри ПІ
+Батіщев Д. С. | __________________
+
+Харків 2026
+
+1 ІСТОРІЯ ЗМІН
+
+Зміни в документі нотуються до таблиці 1.1.
+Таблиця 1.1 – Історія змін
+№ | Дата | Версія звіту | Опис змін та виправлень
+1 | 21.12.2026 | 0.1 | Створено звіт до лабораторної роботи № 2
+
+2 ЗАВДАННЯ
+
+Метою лабораторної роботи є розроблення бази даних для серверної частини програмної системи «DeskPick» (програмна система для комплектування складських замовлень настільним роботом) та прикладного програмного інтерфейсу для взаємодії серверної частини з клієнтами.
+Завдання лабораторної роботи:
+– розробити будову програмної системи;
+– створити UML-діаграму прецедентів для серверної частини системи;
+– створити ER-діаграму даних;
+– розробити базу даних програмної системи та створити діаграму її структури;
+– розробити функції роботи з БД (ORM);
+– розробити REST API для взаємодії серверної частини з клієнтами та створити його специфікацію;
+– створити програмну реалізацію API та функцій роботи з БД;
+– перевірити роботу створеного програмного коду серверної частини;
+– завантажити програмний код у GitHub-репозиторій і створити відеозапис перевірки.
+
+3 ОПИС ВИКОНАНОЇ РОБОТИ
+
+3.1 Будова програмної системи
+
+Програмна система складається з чотирьох частин: серверної частини (Web API замовлень, комірок і роботозавдань з архівом траєкторій, сканувань і виконань), IoT-клієнта на Raspberry Pi, що керує малим маніпулятором (камера, датчик відстані, кінцеві вимикачі, приводи, кнопка апаратної зупинки; програмне забезпечення мовою Python), нативного мобільного застосунку Android (Kotlin) для сканування місць зберігання, підтвердження фізичної комплектації, фото розбіжностей і запуску калібрування, а також веб-клієнта для перегляду схеми складу, черги замовлень, стану робота, ручного перепризначення завдань і звіту виконання. Усі клієнти взаємодіють із сервером через REST API за протоколом HTTPS; дані передаються у форматі JSON, зображення – у форматі multipart/form-data. Будову системи наведено на рисунку Б.1 (додаток Б).
+Серверну частину реалізовано мовою Python 3.13 з використанням вебфреймворку FastAPI. Для зберігання даних обрано СУБД PostgreSQL 16, оскільки вона підтримує транзакції, обмеження цілісності, тип JSON, часові позначки з часовим поясом і колації ICU для сортування тексту за правилами різних мов. Доступ до БД виконується через ORM SQLAlchemy 2, а зміни схеми керуються міграціями Alembic.
+Програмний код серверної частини поділено на шари:
+– app/core – конфігурація зі змінних середовища, підключення до БД, хешування паролів Argon2id і JWT-токени, локалізація повідомлень, обробка помилок;
+– app/models – ORM-моделі (таблиці БД);
+– app/schemas – схеми Pydantic для валідації вхідних даних і формування відповідей;
+– app/repositories – функції роботи з БД (шаблон «Репозиторій»);
+– app/api – маршрути REST API та залежності (автентифікація, перевірка ролей, мова запиту);
+– app/core/storage.py – перевірка та збереження зображень (кадри камери, фото розбіжностей);
+– alembic – міграції схеми БД; tests – автоматизовані тести; scripts – заповнення демонстраційними даними, імітатор IoT-клієнта та генератор діаграми структури БД.
+Такий поділ відокремлює транспортний рівень (HTTP) від логіки доступу до даних: маршрути лише приймають запит, викликають репозиторій і повертають схему відповіді, а перевірки обмежень предметної області зосереджено в репозиторіях. Планувальник черги та LLM-пояснення нестачі або невдалого комплектування будуть реалізовані як окремий шар бізнес-логіки в лабораторній роботі № 3; для них у БД уже передбачено поля пріоритетної оцінки замовлення, планових відстані й тривалості завдання та текст пояснення у записі виконання.
+
+3.2 Діаграма прецедентів
+
+UML-діаграму прецедентів серверної частини наведено на рисунку Б.2. Виділено чотири актори. Оператор працює переважно з мобільного застосунку: сканує QR-мітки місць зберігання, розміщує товар у комірках, створює замовлення, підтверджує фізичну комплектацію, фіксує розбіжності з фото, запускає калібрування робота, переглядає склад, чергу та стан робота. Менеджер складу успадковує можливості оператора і з веб-клієнта керує складами, товарами й роботами, створює роботозавдання, вручну перепризначає їх, переглядає архів виконань, траєкторій і сканувань, отримує звіт виконання та закриває розбіжності. Адміністратор додатково керує користувачами та ролями. IoT-клієнт (Raspberry Pi) автентифікується ключем пристрою, отримує конфігурацію з межами дозволеної робочої зони, надсилає телеметрію, отримує та виконує завдання з передаванням траєкторії, надсилає кадри сканування, повідомляє про апаратну зупинку чи порушення зони і звітує про калібрування.
+
+3.3 ER-модель даних
+
+ER-діаграму наведено на рисунку Б.3. Основні сутності предметної області: користувач, склад, комірка, товар, залишок, робот, телеметрія, подія безпеки, калібрування, замовлення, позиція замовлення, роботозавдання, крок завдання, виконання, траєкторія, сканування та розбіжність.
+Склад містить одну або більше комірок, які утворюють прямокутну сітку. Комірка зберігає не більше одного залишку (зв’язок «один до нуля або одного»), що відповідає обмеженню з Vision & Scope: в одній комірці допускається лише один SKU, бо правильність відбору перевіряється за масою. Товар може бути розміщений у кількох комірках. Замовлення належить складу й складається з позицій, кожна з яких посилається на товар. Для замовлення створюється роботозавдання з упорядкованими кроками «взяти з комірки – покласти в зону пакування»; завдання може бути призначене роботу автоматично або вручну. Кожна спроба виконання зберігається в архіві разом із траєкторією руху маніпулятора (точки t, x, y, z), а сканування міток камерою робота чи мобільним застосунком – в архіві сканувань. Робот фіксує події безпеки та калібрування. Під час підтвердження фізичної комплектації працівник може зареєструвати розбіжність із фото, пов’язану з позицією замовлення.
+
+3.4 Структура бази даних
+
+Діаграму структури БД, згенеровану безпосередньо з ORM-метаданих скриптом scripts/gen_db_diagram.py, наведено на рисунку Б.4. Перелік таблиць подано в таблиці 3.1.
+Таблиця 3.1 – Таблиці бази даних
+Таблиця | Призначення | Основні обмеження
+users | Користувачі, ролі, мова, часовий пояс, система одиниць | Унікальна e-mail; хеш пароля Argon2id
+warehouses | Склади (сітка комірок, крок, зона пакування) | Унікальна назва; розміри сітки та крок > 0
+cells | Комірки з кодом, QR-міткою, координатами, граничною масою і місткістю | Унікальні (склад, ряд, стовпець), (склад, код), QR-мітка
+products | Товари (SKU, маса одиниці, допуск маси, габарити) | Унікальний SKU; маса > 0; допуск 0–50 %
+stock_items | Залишки товару в комірках | Одна комірка – один запис; 0 ≤ резерв ≤ кількість
+robots | Маніпулятори: стан, вантажопідйомність, швидкість, межі дозволеної робочої зони, ознака апаратної зупинки, хеш ключа пристрою | Унікальний серійний номер
+telemetry_records | Телеметрія: координати X, Y, Z, відстань від датчика, температура | CASCADE з роботом
+robot_events | Апаратні зупинки, порушення зони, кінцеві вимикачі, відновлення | CASCADE з роботом
+calibration_runs | Запуски калібрування та їх результати (JSON) | CASCADE з роботом
+orders | Замовлення (пріоритет, термін, статус) | Пріоритет 1–5
+order_items | Позиції замовлень, відібрана та підтверджена кількість | Унікальні (замовлення, товар); кількість > 0
+robot_tasks | Роботозавдання: робот, статус, пріоритет, ознака ручного призначення | SET NULL при видаленні робота
+task_steps | Кроки завдання: комірка, позиція, кількість | RESTRICT для комірки
+task_executions | Архів виконань: результат, кількість, код помилки, LLM-пояснення | CASCADE із завданням
+trajectories | Траєкторії: точки (JSON), довжина, тривалість | Одна на виконання
+scans | Архів сканувань (камера робота, мобільний застосунок) | Ознака збігу; шлях до кадру
+discrepancies | Розбіжності комплектації з фото | Стан open / resolved
+audit_log | Журнал аудиту дій користувачів | SET NULL при видаленні користувача
+system_settings | Системні налаштування «ключ – значення» (JSON) | Первинний ключ – назва
+
+Схема БД перебуває в третій нормальній формі: кожен атрибут залежить лише від первинного ключа своєї таблиці, довідкові дані (товари, склади) не дублюються в залишках і замовленнях, а сумарні залишки обчислюються запитом з агрегуванням. Для всіх зв’язків задано зовнішні ключі з явною політикою видалення: CASCADE для залежних даних (комірки складу, позиції замовлення, телеметрія, архів виконань), RESTRICT для даних, які не можна втрачати (товар, на який посилається замовлення), SET NULL для посилань на користувача, щоб після видалення облікового запису за вимогою GDPR зберігалася історія замовлень без персональних даних.
+Вимоги інтернаціоналізації враховано на рівні схеми: усі позначки часу мають тип TIMESTAMP WITH TIME ZONE і зберігаються в UTC; фізичні величини зберігаються в одиницях СІ (грами, міліметри), а перетворення в імперську систему виконуватиметься під час відображення відповідно до налаштування unit_system користувача; кодування БД – UTF-8. Переліки (ролі, статуси) зберігаються як рядки з обмеженням довжини, що спрощує міграції.
+Схему БД створює міграція Alembic alembic/versions/0001_initial_schema.py, яку застосовують командою alembic upgrade head.
+
+3.5 Функції роботи з базою даних
+
+Функції роботи з БД реалізовано за шаблоном «Репозиторій». Узагальнений клас Repository (додаток В, лістинг В.2) містить типові операції: отримання за ідентифікатором з генерацією винятку NotFoundError, отримання сторінки записів із фільтрами, сортуванням і загальною кількістю, додавання, часткове оновлення, видалення та перевірку унікальності значення до вставки. Кожна операція запису виконується в окремій транзакції.
+Сортування текстових полів виконується з колацією ICU, що відповідає мові запиту (uk-UA-x-icu або en-US-x-icu). Завдяки цьому українські назви впорядковуються за абеткою («Г», «Ґ», «Є», «Ж»), а не за кодами символів Unicode.
+Спеціалізовані репозиторії доповнюють базові операції правилами предметної області:
+– WarehouseRepository під час створення складу генерує сітку комірок, обчислюючи код комірки (A1, B12) та координати її центру x = (стовпець − 0,5)·крок, y = (ряд − 0,5)·крок;
+– StockRepository (лістинг В.3) перевіряє місткість комірки та сумарну масу товару, забороняє розміщувати другий SKU в непорожній комірці, не дозволяє зменшити кількість нижче зарезервованої та агрегує залишки складу за товарами;
+– OrderRepository перевіряє існування складу й товарів, відсутність дублікатів позицій і дозволяє змінювати лише нові замовлення;
+– RobotRepository генерує ключ пристрою, зберігає лише його хеш SHA-256, оновлює стан робота та час останнього зв’язку під час надходження телеметрії.
+– TaskRepository (лістинг В.4) створює роботозавдання для замовлення: резервує товар у комірках із блокуванням рядків (SELECT … FOR UPDATE), щоб два завдання не зарезервували ті самі одиниці; перевіряє, що призначений робот належить тому самому складу і не перебуває в стані апаратної зупинки; під час завершення виконання обчислює довжину траєкторії як суму евклідових відстаней між сусідніми точками та її тривалість, списує відібраний товар або знімає резерви, оновлює статуси завдання і замовлення; формує звіт виконання за період;
+– ScanRepository визначає комірку за QR-міткою і зберігає ознаку збігу (мітка належить складу робота і комірці з кроків завдання); DiscrepancyRepository зберігає розбіжності з фото.
+Фрагменти ORM-моделей наведено в лістингу В.1.
+
+3.6 Специфікація API
+
+API побудовано за принципами REST, базовий шлях – /api/v1. Дані передаються у форматі JSON у кодуванні UTF-8, дати – у форматі ISO 8601 з часовим поясом. Повна специфікація у форматі OpenAPI 3 генерується автоматично (файл docs/openapi.json) і доступна в інтерактивному вигляді Swagger UI за адресою /docs. Перелік кінцевих точок наведено в таблиці 3.2.
+Таблиця 3.2 – Кінцеві точки REST API
+Метод | Шлях | Доступ | Призначення
+POST | /auth/register | без автент. | Реєстрація користувача
+POST | /auth/login | без автент. | Вхід до системи
+POST | /auth/refresh | без автент. | Оновлення токенів
+GET | /auth/me | усі ролі | Власний профіль
+PATCH | /auth/me | усі ролі | Зміна власного профілю
+GET | /users | адмін. | Список користувачів
+GET | /users/{user_id} | адмін. | Користувач за ідентифікатором
+PATCH | /users/{user_id} | адмін. | Зміна користувача
+DELETE | /users/{user_id} | адмін. | Видалення користувача
+POST | /warehouses | адмін., менеджер | Створення складу
+GET | /warehouses | усі ролі | Список складів
+GET | /warehouses/{warehouse_id} | усі ролі | Склад
+PATCH | /warehouses/{warehouse_id} | адмін., менеджер | Зміна складу
+DELETE | /warehouses/{warehouse_id} | адмін., менеджер | Видалення складу
+GET | /warehouses/{warehouse_id}/cells | усі ролі | Комірки складу
+GET | /warehouses/{warehouse_id}/stock | усі ролі | Зведені залишки складу
+PATCH | /cells/{cell_id} | адмін., менеджер | Зміна комірки
+GET | /cells/{cell_id}/stock | усі ролі | Залишок у комірці
+PUT | /cells/{cell_id}/stock | усі ролі | Розміщення товару в комірці
+DELETE | /cells/{cell_id}/stock | усі ролі | Звільнення комірки
+POST | /products | адмін., менеджер | Створення товару
+GET | /products | усі ролі | Список товарів
+GET | /products/{product_id} | усі ролі | Товар
+PATCH | /products/{product_id} | адмін., менеджер | Зміна товару
+DELETE | /products/{product_id} | адмін., менеджер | Видалення товару
+POST | /orders | усі ролі | Створення замовлення
+GET | /orders | усі ролі | Список замовлень
+GET | /orders/{order_id} | усі ролі | Замовлення
+PATCH | /orders/{order_id} | усі ролі | Зміна замовлення
+DELETE | /orders/{order_id} | адмін., менеджер | Видалення замовлення
+POST | /orders/{order_id}/cancel | усі ролі | Скасування замовлення
+POST | /robots | адмін., менеджер | Реєстрація робота
+GET | /robots | усі ролі | Список роботів
+GET | /robots/{robot_id} | усі ролі | Робот
+PATCH | /robots/{robot_id} | адмін., менеджер | Зміна параметрів робота
+DELETE | /robots/{robot_id} | адмін., менеджер | Видалення робота
+POST | /robots/{robot_id}/rotate-key | адмін., менеджер | Новий ключ пристрою
+GET | /robots/{robot_id}/telemetry | усі ролі | Телеметрія робота
+GET | /robots/{robot_id}/events | усі ролі | Події безпеки робота
+POST | /robots/{robot_id}/calibrations | усі ролі | Запуск калібрування
+GET | /robots/{robot_id}/calibrations | усі ролі | Історія калібрувань
+POST | /robot-tasks | адмін., менеджер | Створення роботозавдання
+GET | /robot-tasks | усі ролі | Черга роботозавдань
+GET | /robot-tasks/{task_id} | усі ролі | Роботозавдання
+POST | /robot-tasks/{task_id}/assign | адмін., менеджер | Ручне перепризначення
+POST | /robot-tasks/{task_id}/cancel | адмін., менеджер | Скасування завдання
+GET | /executions | усі ролі | Архів виконань
+GET | /executions/{execution_id} | усі ролі | Виконання з траєкторією
+GET | /warehouses/{warehouse_id}/execution-report | усі ролі | Звіт виконання
+POST | /scans/location | усі ролі | Сканування місця зберігання
+GET | /scans | усі ролі | Архів сканувань
+GET | /scans/{scan_id}/image | усі ролі | Кадр камери
+POST | /order-items/{item_id}/confirm | усі ролі | Підтвердження фізичної комплектації
+POST | /order-items/{item_id}/discrepancies | усі ролі | Розбіжність із фото
+GET | /discrepancies | усі ролі | Список розбіжностей
+GET | /discrepancies/{discrepancy_id}/photo | усі ролі | Фото розбіжності
+POST | /discrepancies/{discrepancy_id}/resolve | адмін., менеджер | Закриття розбіжності
+GET | /device/me | IoT-клієнт | Конфігурація робота
+GET | /device/cells | IoT-клієнт | Комірки складу робота
+POST | /device/telemetry | IoT-клієнт | Надсилання телеметрії
+POST | /device/events | IoT-клієнт | Подія безпеки
+GET | /device/tasks/next | IoT-клієнт | Наступне завдання
+POST | /device/tasks/{task_id}/start | IoT-клієнт | Початок виконання
+POST | /device/executions/{execution_id}/finish | IoT-клієнт | Завершення виконання
+POST | /device/scans | IoT-клієнт | Сканування камерою
+GET | /device/calibrations/next | IoT-клієнт | Запит на калібрування
+POST | /device/calibrations/{run_id} | IoT-клієнт | Результат калібрування
+GET | /health | без автент. | Перевірка стану сервера
+
+Загальні правила взаємодії:
+– автентифікація користувачів – JWT-токен доступу (30 хв) у заголовку Authorization: Bearer; токен оновлення (7 діб) обмінюється на нову пару через /auth/refresh;
+– автентифікація IoT-клієнта – ключ пристрою в заголовку X-Device-Key, який видається один раз під час реєстрації робота і може бути перевипущений;
+– зображення (кадр камери, фото розбіжності) передаються у форматі multipart/form-data; сервер приймає лише JPEG і PNG до 5 МБ і перевіряє сигнатуру файлу, а не лише заявлений тип;
+– мова повідомлень визначається заголовком Accept-Language (uk або en, з урахуванням ваг q);
+– списки підтримують параметри limit, offset і sort (префікс «-» – за спаданням) та повертають об’єкт {items, total, limit, offset};
+– коди відповідей: 200, 201, 204 – успіх; 400 – порушення правила предметної області; 401 – немає або недійсна автентифікація; 403 – недостатньо прав; 404 – об’єкт не знайдено; 409 – конфлікт унікальності чи цілісності; 422 – помилка валідації.
+Помилки повертаються в єдиному форматі:
+1 {"error": {"code": "not_found",
+2            "message": "Product with id 999 was not found",
+3            "details": null}}
+
+Приклад запиту на створення замовлення:
+1 POST /api/v1/orders
+2 Authorization: Bearer <access_token>
+3 Accept-Language: uk
+4 
+5 {"warehouse_id": 1, "external_ref": "SHOP-1001", "priority": 4,
+6  "deadline_at": "2027-01-15T18:00:00+02:00",
+7  "items": [{"product_id": 1, "quantity": 3}, {"product_id": 3, "quantity": 1}]}
+
+У відповіді (201 Created) повертається замовлення зі статусом «new», ідентифікаторами позицій і терміном, перетвореним в UTC (2027-01-15T16:00:00Z).
+
+3.7 Взаємодія серверної частини з клієнтами
+
+Кожен запит проходить ланцюжок залежностей FastAPI (лістинг В.5): відкриття сесії БД, визначення мови, перевірка токена та ролі або ключа пристрою. Ролі перевіряє фабрика require_roles, що дає змогу декларативно обмежити доступ до маршруту типами AdminUser чи ManagerUser. Вхідні дані валідуються схемами Pydantic: довжини рядків, діапазони чисел, формат SKU, коректність часового поясу IANA та наявність зміщення часового поясу в термінах.
+Винятки предметної області (AppError та підкласи) перетворюються централізованими обробниками на HTTP-відповіді з локалізованим повідомленням (лістинг В.5). Каталоги повідомлень зберігаються у файлах app/locales/uk.json та en.json. Помилки цілісності, які не було виявлено попередніми перевірками, перехоплюються як остання лінія захисту і повертаються з кодом 409, тому клієнт ніколи не отримує неструктуровану помилку сервера.
+Маршрути роботозавдань і IoT-клієнта наведено в лістингах В.6 і В.7.
+Взаємодія з IoT-клієнтом побудована за принципом опитування: Raspberry Pi періодично надсилає телеметрію, запитує наступне завдання (/device/tasks/next повертає 204, якщо черга порожня), повідомляє про початок і завершення виконання з траєкторією, надсилає кадри сканування та події безпеки. Подія апаратної зупинки, порушення зони чи спрацювання кінцевого вимикача переводить робота в стан error і блокує початок нових завдань до події resumed; звичайна телеметрія цей стан не знімає. Межі дозволених рухів (workspace_x/y/z_mm) робот отримує з /device/me.
+Кожна зміна даних записується в журнал аудиту з ідентифікатором користувача, дією та сутністю. Видалення користувача адміністратором реалізує право на забуття (GDPR): персональні дані видаляються, а посилання в замовленнях і журналі обнуляються.
+
+3.8 Перевірка роботи серверної частини
+
+Для перевірки створено 45 автоматизованих тестів (pytest, клієнт FastAPI TestClient), які виконуються з окремою тестовою БД PostgreSQL; перед кожним тестом таблиці очищаються. Тести перевіряють:
+– взаємодію з БД: генерацію сітки комірок і їх координат, унікальність назв, SKU, e-mail і серійних номерів, агрегування залишків, обмеження місткості й маси комірки, правило «один SKU в комірці», заборону видалення складу з товаром і товару, що використовується в замовленні, збереження термінів в UTC, сортування українських назв за колацією ICU, пагінацію;
+– роботозавдання: резервування товару і формування кроків, відмову за нестачі товару, ручне перепризначення та заборону призначення робота іншого складу, виконання з траєкторією (довжина 170 мм для тестових точок), списання залишків, зняття резервів після невдачі, блокування робота після апаратної зупинки, відхилення траєкторії з немонотонним часом, звіт виконання;
+– мобільні сценарії: сканування QR-мітки, сканування камерою робота з кадром, підтвердження комплектації, розбіжність із фото та її закриття, відхилення файлу, що не є зображенням;
+– взаємодію з клієнтами: реєстрацію (перший користувач – адміністратор), вхід, оновлення токенів, розмежування доступу за ролями, деактивацію користувача, валідацію вхідних даних, локалізацію повідомлень українською та англійською мовами, реєстрацію робота, надсилання телеметрії IoT-клієнтом і перевипуск ключа пристрою.
+Усі 45 тестів пройдено успішно. Результат запуску наведено в таблиці 3.3.
+Таблиця 3.3 – Результати автоматизованого тестування
+№ | Тест | Результат
+1 | test_auth.py::test_first_user_is_admin_and_second_is_operator | пройдено
+2 | test_auth.py::test_duplicate_email_is_rejected_case_insensitive | пройдено
+3 | test_auth.py::test_login_with_wrong_password_is_localized | пройдено
+4 | test_auth.py::test_refresh_returns_new_tokens | пройдено
+5 | test_auth.py::test_profile_update_validates_time_zone | пройдено
+6 | test_auth.py::test_protected_endpoint_requires_token | пройдено
+7 | test_auth.py::test_operator_cannot_manage_users_or_products | пройдено
+8 | test_auth.py::test_admin_changes_role_and_deactivates_user | пройдено
+9 | test_auth.py::test_admin_cannot_delete_self | пройдено
+10 | test_inspection.py::test_mobile_scan_returns_cell_and_stock | пройдено
+11 | test_inspection.py::test_robot_camera_scan_with_image | пройдено
+12 | test_inspection.py::test_confirm_physical_picking | пройдено
+13 | test_inspection.py::test_discrepancy_with_photo_and_resolution | пройдено
+14 | test_inspection.py::test_upload_rejects_non_image | пройдено
+15 | test_orders.py::test_create_order_stores_deadline_in_utc | пройдено
+16 | test_orders.py::test_order_requires_timezone_and_existing_products | пройдено
+17 | test_orders.py::test_update_and_cancel_flow | пройдено
+18 | test_orders.py::test_filter_orders_by_status | пройдено
+19 | test_orders.py::test_product_used_in_order_cannot_be_deleted | пройдено
+20 | test_products.py::test_product_crud_and_search | пройдено
+21 | test_products.py::test_product_validation | пройдено
+22 | test_products.py::test_pagination | пройдено
+23 | test_products.py::test_not_found_is_localized | пройдено
+24 | test_robots.py::test_register_robot_returns_device_key_once | пройдено
+25 | test_robots.py::test_device_sends_telemetry | пройдено
+26 | test_robots.py::test_device_key_is_checked_and_can_be_rotated | пройдено
+27 | test_robots.py::test_emergency_stop_blocks_robot_until_resumed | пройдено
+28 | test_robots.py::test_calibration_requested_from_mobile_and_reported_by_device | пройдено
+29 | test_robots.py::test_robot_for_missing_warehouse | пройдено
+30 | test_tasks.py::test_task_reserves_stock_and_builds_steps | пройдено
+31 | test_tasks.py::test_insufficient_stock_is_rejected | пройдено
+32 | test_tasks.py::test_manual_reassignment | пройдено
+33 | test_tasks.py::test_operator_cannot_reassign | пройдено
+34 | test_tasks.py::test_device_executes_task_and_archive_is_saved | пройдено
+35 | test_tasks.py::test_failed_execution_releases_reservations | пройдено
+36 | test_tasks.py::test_stopped_robot_cannot_start_and_bad_trajectory_rejected | пройдено
+37 | test_tasks.py::test_cancel_task_and_order | пройдено
+38 | test_warehouses.py::test_warehouse_creation_generates_cell_grid | пройдено
+39 | test_warehouses.py::test_warehouse_name_must_be_unique | пройдено
+40 | test_warehouses.py::test_warehouse_rejects_unknown_time_zone | пройдено
+41 | test_warehouses.py::test_warehouses_sorted_with_ukrainian_collation | пройдено
+42 | test_warehouses.py::test_put_stock_and_summary | пройдено
+43 | test_warehouses.py::test_stock_respects_cell_capacity_and_weight | пройдено
+44 | test_warehouses.py::test_cell_holds_single_sku | пройдено
+45 | test_warehouses.py::test_warehouse_with_stock_cannot_be_deleted | пройдено
+
+Додатково виконано ручну перевірку на БД, створеній міграцією Alembic: скрипт scripts/seed_demo.py через REST API створив адміністратора, склад 4×6 (24 комірки), чотири товари із залишками, робота, замовлення та роботозавдання. Потім імітатор IoT-клієнта scripts/device_simulator.py отримав конфігурацію, надіслав телеметрію, отримав завдання, відсканував мітки комірок DP1-A1 і DP1-B1 (обидва сканування – збіг) та завершив виконання з траєкторією із 7 точок довжиною 519,5 мм.
+
+4 ВИСНОВКИ
+
+У результаті виконання лабораторної роботи розроблено будову програмної системи DeskPick, діаграми прецедентів, ER-модель і структуру бази даних PostgreSQL із 19 таблицями, функції роботи з БД на основі SQLAlchemy та REST API з 67 кінцевими точками для веб-клієнта, мобільного застосунку та IoT-клієнта на Raspberry Pi. Реалізовано роботозавдання з ручним перепризначенням, архів виконань, траєкторій і сканувань, звіт виконання, події безпеки, калібрування, підтвердження комплектації та розбіжності з фото, автентифікацію JWT і ключами пристроїв, розмежування доступу за ролями, локалізацію повідомлень, журнал аудиту та міграції схеми. Працездатність підтверджено 45 автоматизованими тестами та імітатором IoT-клієнта. Створена серверна частина є основою для планувальника черги, LLM-пояснень і функцій адміністрування в лабораторній роботі № 3.
+
+ДОДАТОК А
+Відеозапис перевірки на YouTube
+
+Посилання на програмний код: https://github.com/thebraincap/arkpz-pzpi-24-7-batishchev-dmytro/tree/main/Task2
+
+ДОДАТОК Б
+Графічні матеріали
+
+Рисунок Б.1 – Будова програмної системи
+
+Рисунок Б.2 – UML-діаграма прецедентів серверної частини
+
+Рисунок Б.3 – ER-діаграма даних
+
+Рисунок Б.4 – Діаграма структури бази даних
+
+ДОДАТОК В
+Програмний код
+
+Лістинг В.1 – ORM-моделі роботозавдань, виконань і траєкторій
+Файл app/models/tasks.py
+ 1 """Моделі роботозавдань та архіву їх виконання (траєкторії, результати)."""
+ 2 from datetime import datetime
+ 3 
+ 4 from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, func
+ 5 from sqlalchemy.orm import Mapped, mapped_column, relationship
+ 6 
+ 7 from app.core.database import Base
+ 8 from app.models.enums import ExecutionResult, StepStatus, TaskStatus
+ 9 from app.models.mixins import TimestampMixin
+10 from app.models.types import enum_column
+11 
+12 
+13 class RobotTask(TimestampMixin, Base):
+14     """Роботозавдання: рейс робота з упорядкованими кроками відбору для одного замовлення."""
+15 
+16     __tablename__ = "robot_tasks"
+17 
+18     id: Mapped[int] = mapped_column(primary_key=True)
+19     warehouse_id: Mapped[int] = mapped_column(ForeignKey("warehouses.id", ondelete="RESTRICT"), index=True)
+20     order_id: Mapped[int] = mapped_column(ForeignKey("orders.id", ondelete="CASCADE"), index=True)
+21     robot_id: Mapped[int | None] = mapped_column(ForeignKey("robots.id", ondelete="SET NULL"), index=True)
+22     status: Mapped[TaskStatus] = mapped_column(enum_column(TaskStatus), default=TaskStatus.PENDING, index=True)
+23     priority: Mapped[int] = mapped_column(Integer, default=3)
+24     assigned_manually: Mapped[bool] = mapped_column(Boolean, default=False)
+25     assigned_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+26     planned_distance_mm: Mapped[float | None] = mapped_column(Float)
+27     planned_duration_s: Mapped[float | None] = mapped_column(Float)
+28     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+29     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+30 
+31     steps: Mapped[list["TaskStep"]] = relationship(
+32         back_populates="task", cascade="all, delete-orphan", order_by="TaskStep.sequence_no")
+33     executions: Mapped[list["TaskExecution"]] = relationship(
+34         back_populates="task", cascade="all, delete-orphan", order_by="TaskExecution.id")
+35 
+36 
+37 class TaskStep(Base):
+38     """Крок завдання: взяти quantity одиниць з комірки й покласти в зону пакування."""
+39 
+40     __tablename__ = "task_steps"
+41 
+42     id: Mapped[int] = mapped_column(primary_key=True)
+43     task_id: Mapped[int] = mapped_column(ForeignKey("robot_tasks.id", ondelete="CASCADE"), index=True)
+44     order_item_id: Mapped[int] = mapped_column(ForeignKey("order_items.id", ondelete="CASCADE"))
+45     cell_id: Mapped[int] = mapped_column(ForeignKey("cells.id", ondelete="RESTRICT"))
+46     sequence_no: Mapped[int] = mapped_column(Integer)
+47     quantity: Mapped[int] = mapped_column(Integer, default=1)
+48     status: Mapped[StepStatus] = mapped_column(enum_column(StepStatus), default=StepStatus.PENDING)
+49     attempts: Mapped[int] = mapped_column(Integer, default=0)
+50 
+51     task: Mapped[RobotTask] = relationship(back_populates="steps")
+52 
+53 
+54 class TaskExecution(Base):
+55     """Архівний запис одного виконання завдання роботом.
+56 
+57     Поле explanation заповнюватиметься LLM-поясненням причин нестачі або
+58     невдалого комплектування (бізнес-логіка ЛР3).
+59     """
+60 
+61     __tablename__ = "task_executions"
+62 
+63     id: Mapped[int] = mapped_column(primary_key=True)
+64     task_id: Mapped[int] = mapped_column(ForeignKey("robot_tasks.id", ondelete="CASCADE"), index=True)
+65     robot_id: Mapped[int | None] = mapped_column(ForeignKey("robots.id", ondelete="SET NULL"), index=True)
+66     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+67     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+68     result: Mapped[ExecutionResult | None] = mapped_column(enum_column(ExecutionResult))
+69     picked_units: Mapped[int] = mapped_column(Integer, default=0)
+70     error_code: Mapped[str | None] = mapped_column(String(40))
+71     details: Mapped[dict | None] = mapped_column(JSON)
+72     explanation: Mapped[str | None] = mapped_column(Text)
+73 
+74     task: Mapped[RobotTask] = relationship(back_populates="executions")
+75     trajectory: Mapped["TrajectoryRecord | None"] = relationship(
+76         back_populates="execution", cascade="all, delete-orphan", uselist=False)
+77 
+78 
+79 class TrajectoryRecord(Base):
+80     """Траєкторія руху маніпулятора під час виконання: послідовність точок (t, x, y, z)."""
+81 
+82     __tablename__ = "trajectories"
+83 
+84     id: Mapped[int] = mapped_column(primary_key=True)
+85     execution_id: Mapped[int] = mapped_column(
+86         ForeignKey("task_executions.id", ondelete="CASCADE"), unique=True)
+87     points: Mapped[list] = mapped_column(JSON)
+88     point_count: Mapped[int] = mapped_column(Integer)
+89     length_mm: Mapped[float] = mapped_column(Float)
+90     duration_s: Mapped[float] = mapped_column(Float)
+91     recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+92 
+93     execution: Mapped[TaskExecution] = relationship(back_populates="trajectory")
+
+Лістинг В.2 – Узагальнений репозиторій (функції роботи з БД)
+Файл app/repositories/base.py
+ 1 """Узагальнений репозиторій з типовими CRUD-операціями над ORM-моделями."""
+ 2 from collections.abc import Sequence
+ 3 from typing import Any, Generic, TypeVar
+ 4 
+ 5 from sqlalchemy import Select, func, select
+ 6 from sqlalchemy.orm import Session
+ 7 from sqlalchemy.sql.elements import ColumnElement
+ 8 
+ 9 from app.core.database import Base
+10 from app.core.errors import ConflictError, NotFoundError
+11 
+12 ModelT = TypeVar("ModelT", bound=Base)
+13 
+14 # ICU-колації PostgreSQL для сортування текстових значень за правилами мови.
+15 COLLATIONS = {"uk": "uk-UA-x-icu", "en": "en-US-x-icu"}
+16 
+17 
+18 class Repository(Generic[ModelT]):
+19     """Базовий репозиторій. Підкласи задають модель, назву сутності та поля сортування."""
+20 
+21     model: type[ModelT]
+22     entity_name: str = "Record"
+23     sortable_fields: dict[str, ColumnElement] = {}
+24     text_fields: frozenset[str] = frozenset()
+25 
+26     def __init__(self, session: Session, locale: str = "uk") -> None:
+27         self.session = session
+28         self.locale = locale
+29 
+30     # ---------------------------------------------------------------- читання
+31     def get(self, entity_id: int) -> ModelT:
+32         """Повертає сутність за ідентифікатором або генерує NotFoundError."""
+33         instance = self.session.get(self.model, entity_id)
+34         if instance is None:
+35             raise NotFoundError(self.entity_name, entity_id)
+36         return instance
+37 
+38     def list(self, *, filters: Sequence[ColumnElement[bool]] = (), sort: str | None = None,
+39              limit: int = 50, offset: int = 0) -> tuple[list[ModelT], int]:
+40         """Повертає сторінку записів та їх загальну кількість."""
+41         query: Select = select(self.model).where(*filters)
+42         total = self.session.scalar(select(func.count()).select_from(query.subquery())) or 0
+43         query = self._apply_sort(query, sort).limit(limit).offset(offset)
+44         return list(self.session.scalars(query).unique()), total
+45 
+46     def _apply_sort(self, query: Select, sort: str | None) -> Select:
+47         """Додає сортування; префікс «-» означає спадання. Текст сортується з урахуванням мови."""
+48         if not sort:
+49             return query.order_by(self.model.id)
+50         descending = sort.startswith("-")
+51         field_name = sort.lstrip("-")
+52         column = self.sortable_fields.get(field_name)
+53         if column is None:
+54             return query.order_by(self.model.id)
+55         if field_name in self.text_fields:
+56             column = column.collate(COLLATIONS.get(self.locale, COLLATIONS["en"]))
+57         return query.order_by(column.desc() if descending else column.asc(), self.model.id)
+58 
+59     # ---------------------------------------------------------------- запис
+60     def add(self, instance: ModelT) -> ModelT:
+61         """Додає новий об'єкт і фіксує транзакцію."""
+62         self.session.add(instance)
+63         self.session.commit()
+64         self.session.refresh(instance)
+65         return instance
+66 
+67     def update(self, instance: ModelT, changes: dict[str, Any]) -> ModelT:
+68         """Застосовує часткові зміни (лише передані поля) і фіксує транзакцію."""
+69         for name, value in changes.items():
+70             setattr(instance, name, value)
+71         self.session.commit()
+72         self.session.refresh(instance)
+73         return instance
+74 
+75     def delete(self, instance: ModelT) -> None:
+76         """Видаляє об'єкт і фіксує транзакцію."""
+77         self.session.delete(instance)
+78         self.session.commit()
+79 
+80     def ensure_unique(self, column: ColumnElement, value: object, exclude_id: int | None = None) -> None:
+81         """Перевіряє унікальність значення до вставки, щоб повернути зрозуміле повідомлення."""
+82         query = select(self.model.id).where(column == value)
+83         if exclude_id is not None:
+84             query = query.where(self.model.id != exclude_id)
+85         if self.session.scalar(query) is not None:
+86             raise ConflictError("already_exists", entity=self.entity_name, value=value)
+
+Лістинг В.3 – Репозиторій товарів і залишків
+Файл app/repositories/products.py
+ 1 """Репозиторії товарів і залишків."""
+ 2 from decimal import Decimal
+ 3 
+ 4 from sqlalchemy import exists, func, or_, select
+ 5 
+ 6 from app.core.errors import AppError, ConflictError
+ 7 from app.models import Cell, OrderItem, Product, StockItem
+ 8 from app.repositories.base import Repository
+ 9 from app.schemas.product import ProductCreate, StockSummary
+10 
+11 
+12 class ProductRepository(Repository[Product]):
+13     """Доступ до даних товарів."""
+14 
+15     model = Product
+16     entity_name = "Product"
+17     sortable_fields = {"sku": Product.sku, "name": Product.name,
+18                        "unit_weight_g": Product.unit_weight_g, "created_at": Product.created_at}
+19     text_fields = frozenset({"name"})
+20 
+21     @staticmethod
+22     def search_filter(query: str | None):
+23         """Повертає умову пошуку за SKU або назвою (без урахування регістру)."""
+24         if not query:
+25             return []
+26         pattern = f"%{query}%"
+27         return [or_(Product.sku.ilike(pattern), Product.name.ilike(pattern))]
+28 
+29     def create(self, data: ProductCreate) -> Product:
+30         """Створює товар з унікальним SKU."""
+31         self.ensure_unique(Product.sku, data.sku)
+32         return self.add(Product(**data.model_dump()))
+33 
+34     def delete_product(self, product: Product) -> None:
+35         """Видаляє товар, якщо на нього немає посилань у залишках чи замовленнях."""
+36         in_use = self.session.scalar(select(
+37             exists().where(StockItem.product_id == product.id)
+38             | exists().where(OrderItem.product_id == product.id)))
+39         if in_use:
+40             raise ConflictError("product_in_use")
+41         self.delete(product)
+42 
+43 
+44 class StockRepository(Repository[StockItem]):
+45     """Доступ до залишків у комірках."""
+46 
+47     model = StockItem
+48     entity_name = "Stock"
+49 
+50     def set_cell_stock(self, cell: Cell, product: Product, quantity: int) -> StockItem:
+51         """Розміщує товар у комірці або змінює кількість з перевіркою обмежень комірки."""
+52         self._check_cell_limits(cell, product, quantity)
+53         stock = cell.stock
+54         if stock is None:
+55             stock = StockItem(cell_id=cell.id, product_id=product.id, quantity=quantity)
+56             return self.add(stock)
+57         if stock.product_id != product.id:
+58             # Одна комірка містить лише один SKU: заміна дозволена тільки для порожньої комірки.
+59             if stock.quantity > 0:
+60                 raise ConflictError("already_exists", entity="Cell stock", value=cell.code)
+61             stock.reserved_quantity = 0
+62         if quantity < stock.reserved_quantity:
+63             raise AppError("quantity_below_reserved", reserved=stock.reserved_quantity)
+64         return self.update(stock, {"product_id": product.id, "quantity": quantity})
+65 
+66     @staticmethod
+67     def _check_cell_limits(cell: Cell, product: Product, quantity: int) -> None:
+68         """Перевіряє місткість комірки в одиницях і максимальну масу."""
+69         if quantity > cell.capacity_units:
+70             raise AppError("cell_capacity_exceeded", quantity=quantity, capacity=cell.capacity_units)
+71         total_weight = Decimal(product.unit_weight_g) * quantity
+72         if total_weight > cell.max_weight_g:
+73             raise AppError("cell_weight_exceeded", weight=f"{total_weight:.0f}", limit=cell.max_weight_g)
+74 
+75     def clear_cell(self, cell: Cell) -> None:
+76         """Звільняє комірку, якщо в ній немає зарезервованих одиниць."""
+77         if cell.stock is None:
+78             return
+79         if cell.stock.reserved_quantity > 0:
+80             raise AppError("quantity_below_reserved", reserved=cell.stock.reserved_quantity)
+81         self.delete(cell.stock)
+82 
+83     def summary_for_warehouse(self, warehouse_id: int) -> list[StockSummary]:
+84         """Агрегує залишки складу за товарами (сума по всіх комірках)."""
+85         query = (select(Product.id, Product.sku, Product.name,
+86                         func.sum(StockItem.quantity), func.sum(StockItem.reserved_quantity),
+87                         func.array_agg(Cell.code))
+88                  .join(StockItem, StockItem.product_id == Product.id)
+89                  .join(Cell, Cell.id == StockItem.cell_id)
+90                  .where(Cell.warehouse_id == warehouse_id)
+91                  .group_by(Product.id).order_by(Product.sku))
+92         return [StockSummary(product_id=pid, sku=sku, name=name, quantity=qty, reserved_quantity=res,
+93                              available_quantity=qty - res, cells=sorted(codes))
+94                 for pid, sku, name, qty, res, codes in self.session.execute(query)]
+
+Лістинг В.4 – Репозиторій роботозавдань і архіву виконань
+Файл app/repositories/tasks.py
+  1 """Репозиторій роботозавдань і архіву їх виконання."""
+  2 from datetime import datetime, timezone
+  3 from math import dist
+  4 
+  5 from sqlalchemy import func, select
+  6 
+  7 from app.core.errors import AppError, ConflictError, NotFoundError
+  8 from app.models import Cell, Order, Robot, RobotTask, StockItem, TaskExecution, TaskStep, TrajectoryRecord, User
+  9 from app.models.enums import ExecutionResult, OrderStatus, RobotStatus, StepStatus, TaskStatus
+ 10 from app.repositories.base import Repository
+ 11 from app.schemas.tasks import ExecutionFinish, ExecutionReport, TrajectoryIn
+ 12 
+ 13 PLANNABLE_ORDERS = frozenset({OrderStatus.NEW, OrderStatus.AWAITING_STOCK})
+ 14 REASSIGNABLE = frozenset({TaskStatus.PENDING, TaskStatus.ASSIGNED})
+ 15 
+ 16 
+ 17 def _utc_now() -> datetime:
+ 18     """Поточний час в UTC."""
+ 19     return datetime.now(timezone.utc)
+ 20 
+ 21 
+ 22 def trajectory_metrics(trajectory: TrajectoryIn) -> tuple[float, float]:
+ 23     """Обчислює довжину шляху (сума евклідових відстаней між точками, мм) і тривалість (с)."""
+ 24     coordinates = [(p.x, p.y, p.z) for p in trajectory.points]
+ 25     length = sum(dist(a, b) for a, b in zip(coordinates, coordinates[1:]))
+ 26     duration = trajectory.points[-1].t - trajectory.points[0].t
+ 27     return round(length, 1), round(duration, 3)
+ 28 
+ 29 
+ 30 class TaskRepository(Repository[RobotTask]):
+ 31     """Доступ до роботозавдань."""
+ 32 
+ 33     model = RobotTask
+ 34     entity_name = "Robot task"
+ 35     sortable_fields = {"created_at": RobotTask.created_at, "priority": RobotTask.priority,
+ 36                        "status": RobotTask.status}
+ 37 
+ 38     # ---------------------------------------------------------------- створення
+ 39     def create_for_order(self, order: Order, robot: Robot | None, author: User) -> RobotTask:
+ 40         """Створює завдання для замовлення: резервує товар у комірках і формує кроки відбору.
+ 41 
+ 42         Комірки для кожної позиції обираються жадібно – спочатку з найбільшим доступним
+ 43         залишком, щоб зменшити кількість кроків. Оптимізація порядку обходу комірок
+ 44         (маршрут) реалізується бізнес-логікою ЛР3.
+ 45         """
+ 46         if order.status not in PLANNABLE_ORDERS:
+ 47             raise AppError("order_not_plannable", status=order.status.value)
+ 48         task = RobotTask(warehouse_id=order.warehouse_id, order_id=order.id, priority=order.priority)
+ 49         sequence = 1
+ 50         for item in order.items:
+ 51             for cell_id, quantity in self._allocate(order.warehouse_id, item.product_id, item.quantity):
+ 52                 task.steps.append(TaskStep(order_item_id=item.id, cell_id=cell_id,
+ 53                                            sequence_no=sequence, quantity=quantity))
+ 54                 sequence += 1
+ 55         if robot is not None:
+ 56             self._assign(task, robot, author, manual=False)
+ 57         order.status = OrderStatus.QUEUED
+ 58         order.queued_at = _utc_now()
+ 59         return self.add(task)
+ 60 
+ 61     def _allocate(self, warehouse_id: int, product_id: int, required: int) -> list[tuple[int, int]]:
+ 62         """Резервує required одиниць товару в комірках складу; повертає пари (комірка, кількість)."""
+ 63         stocks = list(self.session.scalars(
+ 64             select(StockItem).join(Cell, Cell.id == StockItem.cell_id)
+ 65             .where(Cell.warehouse_id == warehouse_id, Cell.is_active.is_(True),
+ 66                    StockItem.product_id == product_id,
+ 67                    StockItem.quantity > StockItem.reserved_quantity)
+ 68             .order_by((StockItem.quantity - StockItem.reserved_quantity).desc(), Cell.code)
+ 69             .with_for_update()))
+ 70         available = sum(s.quantity - s.reserved_quantity for s in stocks)
+ 71         if available < required:
+ 72             self.session.rollback()
+ 73             raise AppError("insufficient_stock", product_id=product_id, required=required, available=available)
+ 74         allocation: list[tuple[int, int]] = []
+ 75         remaining = required
+ 76         for stock in stocks:
+ 77             take = min(remaining, stock.quantity - stock.reserved_quantity)
+ 78             stock.reserved_quantity += take
+ 79             allocation.append((stock.cell_id, take))
+ 80             remaining -= take
+ 81             if remaining == 0:
+ 82                 break
+ 83         return allocation
+ 84 
+ 85     # ---------------------------------------------------------------- призначення
+ 86     def assign(self, task: RobotTask, robot: Robot, user: User) -> RobotTask:
+ 87         """Ручне перепризначення завдання роботу (з веб-клієнта)."""
+ 88         if task.status not in REASSIGNABLE:
+ 89             raise AppError("task_not_reassignable", status=task.status.value)
+ 90         self._assign(task, robot, user, manual=True)
+ 91         self.session.commit()
+ 92         self.session.refresh(task)
+ 93         return task
+ 94 
+ 95     @staticmethod
+ 96     def _assign(task: RobotTask, robot: Robot, user: User, manual: bool) -> None:
+ 97         """Перевіряє сумісність робота і призначає йому завдання."""
+ 98         if robot.warehouse_id != task.warehouse_id:
+ 99             raise AppError("warehouse_mismatch")
+100         if robot.emergency_stopped:
+101             raise AppError("robot_emergency_stopped")
+102         task.robot_id = robot.id
+103         task.status = TaskStatus.ASSIGNED
+104         task.assigned_manually = manual
+105         task.assigned_by_id = user.id
+106 
+107     def cancel(self, task: RobotTask, order: Order) -> RobotTask:
+108         """Скасовує невиконане завдання, знімає резерви та повертає замовлення в статус «new»."""
+109         if task.status not in REASSIGNABLE:
+110             raise AppError("task_not_reassignable", status=task.status.value)
+111         self._release_reservations(task)
+112         task.status = TaskStatus.CANCELLED
+113         order.status = OrderStatus.NEW
+114         order.queued_at = None
+115         self.session.commit()
+116         self.session.refresh(task)
+117         return task
+118 
+119     def cancel_active_for_order(self, order: Order) -> None:
+120         """Скасовує незавершене завдання замовлення (якщо є) і знімає резерви."""
+121         task = self.session.scalar(select(RobotTask).where(
+122             RobotTask.order_id == order.id, RobotTask.status.in_(REASSIGNABLE)))
+123         if task is not None:
+124             self._release_reservations(task)
+125             task.status = TaskStatus.CANCELLED
+126 
+127     def _release_reservations(self, task: RobotTask) -> None:
+128         """Знімає резерв товару, зроблений для кроків завдання."""
+129         for step in task.steps:
+130             stock = self.session.scalar(select(StockItem).where(StockItem.cell_id == step.cell_id))
+131             if stock is not None:
+132                 stock.reserved_quantity = max(0, stock.reserved_quantity - step.quantity)
+133 
+134     # ---------------------------------------------------------------- виконання (IoT-клієнт)
+135     def next_for_robot(self, robot: Robot) -> RobotTask | None:
+136         """Повертає наступне призначене роботу завдання з найвищим пріоритетом."""
+137         return self.session.scalar(select(RobotTask).where(
+138             RobotTask.robot_id == robot.id, RobotTask.status == TaskStatus.ASSIGNED)
+139             .order_by(RobotTask.priority.desc(), RobotTask.id))
+140 
+141     def start(self, task: RobotTask, robot: Robot) -> TaskExecution:
+142         """Розпочинає виконання: створює архівний запис і переводить завдання в «in_progress»."""
+143         if task.robot_id != robot.id:
+144             raise AppError("task_not_for_robot")
+145         if task.status != TaskStatus.ASSIGNED:
+146             raise AppError("task_not_startable", status=task.status.value)
+147         if robot.emergency_stopped:
+148             raise AppError("robot_emergency_stopped")
+149         execution = TaskExecution(task_id=task.id, robot_id=robot.id)
+150         task.status = TaskStatus.IN_PROGRESS
+151         task.started_at = _utc_now()
+152         robot.status = RobotStatus.BUSY
+153         order = self.session.get(Order, task.order_id)
+154         order.status = OrderStatus.IN_PROGRESS
+155         self.session.add(execution)
+156         self.session.commit()
+157         self.session.refresh(execution)
+158         return execution
+159 
+160     def finish(self, execution: TaskExecution, robot: Robot, data: ExecutionFinish) -> TaskExecution:
+161         """Фіксує результат виконання, траєкторію, залишки та статуси завдання й замовлення."""
+162         if execution.robot_id != robot.id:
+163             raise AppError("task_not_for_robot")
+164         if execution.finished_at is not None:
+165             raise AppError("execution_already_finished")
+166         task = execution.task
+167         order = self.session.get(Order, task.order_id)
+168         execution.finished_at = task.finished_at = _utc_now()
+169         execution.result = data.result
+170         execution.picked_units = data.picked_units
+171         execution.error_code = data.error_code
+172         execution.details = data.details
+173         if data.trajectory is not None:
+174             length, duration = trajectory_metrics(data.trajectory)
+175             execution.trajectory = TrajectoryRecord(
+176                 points=[p.model_dump() for p in data.trajectory.points],
+177                 point_count=len(data.trajectory.points), length_mm=length, duration_s=duration)
+178         if data.result == ExecutionResult.SUCCESS:
+179             self._commit_picked_stock(task, order)
+180             task.status, order.status = TaskStatus.COMPLETED, OrderStatus.PICKED
+181             order.completed_at = execution.finished_at
+182         else:
+183             # Неповне чи невдале виконання: резерви знімаються, замовлення потребує розгляду.
+184             self._release_reservations(task)
+185             task.status, order.status = TaskStatus.FAILED, OrderStatus.FAILED
+186         if not robot.emergency_stopped:
+187             robot.status = RobotStatus.IDLE
+188         self.session.commit()
+189         self.session.refresh(execution)
+190         return execution
+191 
+192     def _commit_picked_stock(self, task: RobotTask, order: Order) -> None:
+193         """Списує відібраний товар із комірок і збільшує кількість відібраного в позиціях."""
+194         items = {item.id: item for item in order.items}
+195         for step in task.steps:
+196             stock = self.session.scalar(select(StockItem).where(StockItem.cell_id == step.cell_id))
+197             stock.quantity -= step.quantity
+198             stock.reserved_quantity -= step.quantity
+199             items[step.order_item_id].picked_quantity += step.quantity
+200             step.status = StepStatus.DONE
+201             step.attempts += 1
+202 
+203     # ---------------------------------------------------------------- архів і звіт
+204     def executions(self, *, task_id: int | None = None, robot_id: int | None = None,
+205                    result: ExecutionResult | None = None, limit: int = 50,
+206                    offset: int = 0) -> tuple[list[TaskExecution], int]:
+207         """Повертає архів виконань із фільтрами (найновіші першими)."""
+208         filters = []
+209         if task_id is not None:
+210             filters.append(TaskExecution.task_id == task_id)
+211         if robot_id is not None:
+212             filters.append(TaskExecution.robot_id == robot_id)
+213         if result is not None:
+214             filters.append(TaskExecution.result == result)
+215         total = self.session.scalar(select(func.count(TaskExecution.id)).where(*filters)) or 0
+216         query = (select(TaskExecution).where(*filters)
+217                  .order_by(TaskExecution.id.desc()).limit(limit).offset(offset))
+218         return list(self.session.scalars(query)), total
+219 
+220     def get_execution(self, execution_id: int) -> TaskExecution:
+221         """Повертає виконання за ідентифікатором."""
+222         execution = self.session.get(TaskExecution, execution_id)
+223         if execution is None:
+224             raise NotFoundError("Execution", execution_id)
+225         return execution
+226 
+227     def execution_report(self, warehouse_id: int, period_from: datetime | None,
+228                          period_to: datetime | None) -> ExecutionReport:
+229         """Формує звіт виконання: кількість за результатами, частку успіху, середню тривалість, шлях."""
+230         filters = [RobotTask.warehouse_id == warehouse_id, TaskExecution.finished_at.is_not(None)]
+231         if period_from is not None:
+232             filters.append(TaskExecution.finished_at >= period_from)
+233         if period_to is not None:
+234             filters.append(TaskExecution.finished_at < period_to)
+235         base = select(TaskExecution).join(RobotTask, RobotTask.id == TaskExecution.task_id).where(*filters)
+236         executions = list(self.session.scalars(base))
+237         by_result = {result.value: 0 for result in ExecutionResult}
+238         for execution in executions:
+239             by_result[execution.result.value] += 1
+240         durations = [(e.finished_at - e.started_at).total_seconds() for e in executions]
+241         total = len(executions)
+242         return ExecutionReport(
+243             warehouse_id=warehouse_id, period_from=period_from, period_to=period_to,
+244             executions_total=total, by_result=by_result,
+245             success_rate=round(by_result["success"] / total, 3) if total else 0.0,
+246             picked_units=sum(e.picked_units for e in executions),
+247             average_duration_s=round(sum(durations) / total, 2) if total else None,
+248             total_path_mm=round(sum(e.trajectory.length_mm for e in executions if e.trajectory), 1))
+249 
+250     def ensure_no_active_task(self, order: Order) -> None:
+251         """Перевіряє, що для замовлення немає незавершеного завдання."""
+252         active = self.session.scalar(select(RobotTask.id).where(
+253             RobotTask.order_id == order.id,
+254             RobotTask.status.in_([TaskStatus.PENDING, TaskStatus.ASSIGNED, TaskStatus.IN_PROGRESS])))
+255         if active is not None:
+256             raise ConflictError("already_exists", entity="Robot task", value=active)
+
+Лістинг В.5 – Залежності, обробка помилок і локалізація
+Файл app/api/deps.py
+ 1 """Залежності FastAPI: сесія БД, мова запиту, поточний користувач і перевірка ролей."""
+ 2 from collections.abc import Callable
+ 3 from typing import Annotated
+ 4 
+ 5 from fastapi import Depends, Header, Query
+ 6 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+ 7 from sqlalchemy.orm import Session
+ 8 
+ 9 from app.core.database import get_db
+10 from app.core.errors import AuthError, PermissionDeniedError
+11 from app.core.i18n import resolve_locale
+12 from app.core.security import ACCESS_TOKEN, decode_token
+13 from app.models import Robot, User
+14 from app.models.enums import UserRole
+15 from app.repositories.robots import RobotRepository
+16 
+17 _bearer = HTTPBearer(auto_error=False)
+18 
+19 DbSession = Annotated[Session, Depends(get_db)]
+20 
+21 
+22 def get_locale(accept_language: Annotated[str | None, Header()] = None) -> str:
+23     """Повертає мову відповіді з заголовка Accept-Language."""
+24     return resolve_locale(accept_language)
+25 
+26 
+27 Locale = Annotated[str, Depends(get_locale)]
+28 
+29 
+30 def get_current_user(db: DbSession,
+31                      credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)]) -> User:
+32     """Повертає автентифікованого користувача за токеном доступу Bearer."""
+33     if credentials is None:
+34         raise AuthError("not_authenticated")
+35     payload = decode_token(credentials.credentials, ACCESS_TOKEN)
+36     if payload is None:
+37         raise AuthError("invalid_token")
+38     user = db.get(User, int(payload["sub"]))
+39     if user is None or not user.is_active:
+40         raise AuthError("user_inactive")
+41     return user
+42 
+43 
+44 CurrentUser = Annotated[User, Depends(get_current_user)]
+45 
+46 
+47 def require_roles(*roles: UserRole) -> Callable[[User], User]:
+48     """Створює залежність, яка пропускає лише користувачів із зазначеними ролями."""
+49 
+50     def checker(user: CurrentUser) -> User:
+51         if user.role not in roles:
+52             raise PermissionDeniedError()
+53         return user
+54 
+55     return checker
+56 
+57 
+58 AdminUser = Annotated[User, Depends(require_roles(UserRole.ADMIN))]
+59 ManagerUser = Annotated[User, Depends(require_roles(UserRole.ADMIN, UserRole.MANAGER))]
+60 
+61 
+62 def get_current_robot(db: DbSession, x_device_key: Annotated[str | None, Header()] = None) -> Robot:
+63     """Автентифікує IoT-клієнт за ключем пристрою з заголовка X-Device-Key."""
+64     if not x_device_key:
+65         raise AuthError("invalid_device_key")
+66     robot = RobotRepository(db).find_by_device_key(x_device_key)
+67     if robot is None:
+68         raise AuthError("invalid_device_key")
+69     return robot
+70 
+71 
+72 CurrentRobot = Annotated[Robot, Depends(get_current_robot)]
+73 
+74 
+75 class Pagination:
+76     """Параметри пагінації та сортування списків."""
+77 
+78     def __init__(self, limit: Annotated[int, Query(ge=1, le=200)] = 50,
+79                  offset: Annotated[int, Query(ge=0)] = 0,
+80                  sort: Annotated[str | None, Query(max_length=40,
+81                                                    description="Поле сортування; «-» – за спаданням")] = None):
+82         self.limit = limit
+83         self.offset = offset
+84         self.sort = sort
+85 
+86 
+87 PageParams = Annotated[Pagination, Depends()]
+Файл app/core/errors.py
+ 1 """Прикладні винятки та їх перетворення на локалізовані HTTP-відповіді."""
+ 2 from fastapi import FastAPI, Request, status
+ 3 from fastapi.exceptions import RequestValidationError
+ 4 from fastapi.responses import JSONResponse
+ 5 from sqlalchemy.exc import IntegrityError
+ 6 
+ 7 from app.core.i18n import resolve_locale, translate
+ 8 
+ 9 
+10 class AppError(Exception):
+11     """Базовий виняток бізнес-рівня з кодом повідомлення для локалізації."""
+12 
+13     status_code = status.HTTP_400_BAD_REQUEST
+14 
+15     def __init__(self, code: str, **params: object) -> None:
+16         super().__init__(code)
+17         self.code = code
+18         self.params = params
+19 
+20 
+21 class NotFoundError(AppError):
+22     """Сутність не знайдено."""
+23 
+24     status_code = status.HTTP_404_NOT_FOUND
+25 
+26     def __init__(self, entity: str, entity_id: object) -> None:
+27         super().__init__("not_found", entity=entity, id=entity_id)
+28 
+29 
+30 class ConflictError(AppError):
+31     """Порушення унікальності або цілісності даних."""
+32 
+33     status_code = status.HTTP_409_CONFLICT
+34 
+35 
+36 class AuthError(AppError):
+37     """Помилка автентифікації."""
+38 
+39     status_code = status.HTTP_401_UNAUTHORIZED
+40 
+41 
+42 class PermissionDeniedError(AppError):
+43     """Недостатньо прав."""
+44 
+45     status_code = status.HTTP_403_FORBIDDEN
+46 
+47     def __init__(self) -> None:
+48         super().__init__("forbidden")
+49 
+50 
+51 def _error_body(code: str, message: str, details: object = None) -> dict:
+52     """Формує єдину структуру тіла відповіді з помилкою."""
+53     body: dict = {"error": {"code": code, "message": message}}
+54     if details is not None:
+55         body["error"]["details"] = details
+56     return body
+57 
+58 
+59 def register_error_handlers(app: FastAPI) -> None:
+60     """Реєструє обробники винятків у застосунку FastAPI."""
+61 
+62     @app.exception_handler(AppError)
+63     async def handle_app_error(request: Request, exc: AppError) -> JSONResponse:
+64         locale = resolve_locale(request.headers.get("accept-language"))
+65         message = translate(exc.code, locale, **exc.params)
+66         headers = {"WWW-Authenticate": "Bearer"} if isinstance(exc, AuthError) else None
+67         return JSONResponse(_error_body(exc.code, message), exc.status_code, headers=headers)
+68 
+69     @app.exception_handler(RequestValidationError)
+70     async def handle_validation(request: Request, exc: RequestValidationError) -> JSONResponse:
+71         locale = resolve_locale(request.headers.get("accept-language"))
+72         details = [{"field": ".".join(str(p) for p in err["loc"][1:]), "message": err["msg"]}
+73                    for err in exc.errors()]
+74         return JSONResponse(_error_body("validation_error", translate("validation_error", locale), details),
+75                             status.HTTP_422_UNPROCESSABLE_CONTENT)
+76 
+77     @app.exception_handler(IntegrityError)
+78     async def handle_integrity(request: Request, exc: IntegrityError) -> JSONResponse:
+79         # Остання лінія захисту: конфлікт, не виявлений перевірками в репозиторіях.
+80         locale = resolve_locale(request.headers.get("accept-language"))
+81         message = translate("integrity_error", locale)
+82         return JSONResponse(_error_body("integrity_error", message), status.HTTP_409_CONFLICT)
+Файл app/core/i18n.py
+ 1 """Локалізація повідомлень API (українська та англійська мови)."""
+ 2 import json
+ 3 from functools import lru_cache
+ 4 from pathlib import Path
+ 5 
+ 6 from app.core.config import settings
+ 7 
+ 8 _LOCALES_DIR = Path(__file__).resolve().parent.parent / "locales"
+ 9 
+10 
+11 @lru_cache
+12 def _load_catalog(locale: str) -> dict[str, str]:
+13     """Завантажує каталог повідомлень для вказаної мови."""
+14     path = _LOCALES_DIR / f"{locale}.json"
+15     with path.open(encoding="utf-8") as file:
+16         return json.load(file)
+17 
+18 
+19 def resolve_locale(accept_language: str | None) -> str:
+20     """Визначає мову з заголовка Accept-Language з урахуванням вагових коефіцієнтів q."""
+21     if not accept_language:
+22         return settings.default_locale
+23     candidates: list[tuple[float, str]] = []
+24     for part in accept_language.split(","):
+25         pieces = part.strip().split(";")
+26         language = pieces[0].strip().lower().split("-")[0]
+27         weight = 1.0
+28         for param in pieces[1:]:
+29             name, _, value = param.strip().partition("=")
+30             if name == "q":
+31                 try:
+32                     weight = float(value)
+33                 except ValueError:
+34                     weight = 0.0
+35         candidates.append((weight, language))
+36     for _, language in sorted(candidates, key=lambda item: item[0], reverse=True):
+37         if language in settings.supported_locales:
+38             return language
+39     return settings.default_locale
+40 
+41 
+42 def translate(key: str, locale: str, **params: object) -> str:
+43     """Повертає перекладене повідомлення з підставленими параметрами."""
+44     catalog = _load_catalog(locale)
+45     template = catalog.get(key) or _load_catalog(settings.default_locale).get(key, key)
+46     return template.format(**params)
+
+Лістинг В.6 – Маршрути API роботозавдань і архіву виконань
+Файл app/api/v1/tasks.py
+  1 """Маршрути роботозавдань, архіву виконань і звіту виконання (веб-клієнт)."""
+  2 from datetime import datetime
+  3 from typing import Annotated
+  4 
+  5 from fastapi import APIRouter, Query, status
+  6 
+  7 from app.api.deps import CurrentUser, DbSession, ManagerUser, PageParams
+  8 from app.models import RobotTask, TaskExecution
+  9 from app.models.enums import ExecutionResult, TaskStatus
+ 10 from app.repositories.audit import write_audit
+ 11 from app.repositories.orders import OrderRepository
+ 12 from app.repositories.robots import RobotRepository
+ 13 from app.repositories.tasks import TaskRepository
+ 14 from app.repositories.warehouses import WarehouseRepository
+ 15 from app.schemas.common import Page
+ 16 from app.schemas.tasks import ExecutionDetail, ExecutionRead, ExecutionReport, TaskAssign, TaskCreate, TaskRead
+ 17 
+ 18 router = APIRouter(tags=["Robot tasks"])
+ 19 
+ 20 
+ 21 @router.post("/robot-tasks", response_model=TaskRead, status_code=status.HTTP_201_CREATED,
+ 22              summary="Створення роботозавдання")
+ 23 def create_task(data: TaskCreate, user: ManagerUser, db: DbSession) -> RobotTask:
+ 24     """Створює завдання для замовлення, резервує товар і (за потреби) призначає робота."""
+ 25     order = OrderRepository(db).get(data.order_id)
+ 26     robot = RobotRepository(db).get(data.robot_id) if data.robot_id is not None else None
+ 27     repo = TaskRepository(db)
+ 28     repo.ensure_no_active_task(order)
+ 29     task = repo.create_for_order(order, robot, user)
+ 30     write_audit(db, user, "create", "robot_task", task.id, {"order_id": order.id})
+ 31     return task
+ 32 
+ 33 
+ 34 @router.get("/robot-tasks", response_model=Page[TaskRead], summary="Черга роботозавдань")
+ 35 def list_tasks(user: CurrentUser, db: DbSession, page: PageParams,
+ 36                warehouse_id: Annotated[int | None, Query()] = None,
+ 37                robot_id: Annotated[int | None, Query()] = None,
+ 38                task_status: Annotated[TaskStatus | None, Query(alias="status")] = None) -> Page[TaskRead]:
+ 39     """Повертає завдання з фільтрами; за замовчуванням упорядковані за пріоритетом."""
+ 40     filters = []
+ 41     if warehouse_id is not None:
+ 42         filters.append(RobotTask.warehouse_id == warehouse_id)
+ 43     if robot_id is not None:
+ 44         filters.append(RobotTask.robot_id == robot_id)
+ 45     if task_status is not None:
+ 46         filters.append(RobotTask.status == task_status)
+ 47     items, total = TaskRepository(db).list(filters=filters, sort=page.sort or "-priority",
+ 48                                            limit=page.limit, offset=page.offset)
+ 49     return Page(items=items, total=total, limit=page.limit, offset=page.offset)
+ 50 
+ 51 
+ 52 @router.get("/robot-tasks/{task_id}", response_model=TaskRead, summary="Роботозавдання")
+ 53 def get_task(task_id: int, user: CurrentUser, db: DbSession) -> RobotTask:
+ 54     """Повертає завдання з кроками відбору."""
+ 55     return TaskRepository(db).get(task_id)
+ 56 
+ 57 
+ 58 @router.post("/robot-tasks/{task_id}/assign", response_model=TaskRead, summary="Ручне перепризначення")
+ 59 def assign_task(task_id: int, data: TaskAssign, user: ManagerUser, db: DbSession) -> RobotTask:
+ 60     """Призначає завдання іншому роботу того самого складу."""
+ 61     repo = TaskRepository(db)
+ 62     task = repo.get(task_id)
+ 63     previous = task.robot_id
+ 64     task = repo.assign(task, RobotRepository(db).get(data.robot_id), user)
+ 65     write_audit(db, user, "reassign", "robot_task", task_id, {"from": previous, "to": data.robot_id})
+ 66     return task
+ 67 
+ 68 
+ 69 @router.post("/robot-tasks/{task_id}/cancel", response_model=TaskRead, summary="Скасування завдання")
+ 70 def cancel_task(task_id: int, user: ManagerUser, db: DbSession) -> RobotTask:
+ 71     """Скасовує невиконане завдання і знімає резерви товару."""
+ 72     repo = TaskRepository(db)
+ 73     task = repo.get(task_id)
+ 74     task = repo.cancel(task, OrderRepository(db).get(task.order_id))
+ 75     write_audit(db, user, "cancel", "robot_task", task_id)
+ 76     return task
+ 77 
+ 78 
+ 79 @router.get("/executions", response_model=Page[ExecutionRead], summary="Архів виконань")
+ 80 def list_executions(user: CurrentUser, db: DbSession, page: PageParams,
+ 81                     task_id: Annotated[int | None, Query()] = None,
+ 82                     robot_id: Annotated[int | None, Query()] = None,
+ 83                     result: Annotated[ExecutionResult | None, Query()] = None) -> Page[ExecutionRead]:
+ 84     """Повертає архів виконань завдань (найновіші першими)."""
+ 85     items, total = TaskRepository(db).executions(task_id=task_id, robot_id=robot_id, result=result,
+ 86                                                  limit=page.limit, offset=page.offset)
+ 87     return Page(items=items, total=total, limit=page.limit, offset=page.offset)
+ 88 
+ 89 
+ 90 @router.get("/executions/{execution_id}", response_model=ExecutionDetail, summary="Виконання з траєкторією")
+ 91 def get_execution(execution_id: int, user: CurrentUser, db: DbSession) -> TaskExecution:
+ 92     """Повертає запис виконання разом із траєкторією руху маніпулятора."""
+ 93     return TaskRepository(db).get_execution(execution_id)
+ 94 
+ 95 
+ 96 @router.get("/warehouses/{warehouse_id}/execution-report", response_model=ExecutionReport,
+ 97             summary="Звіт виконання")
+ 98 def execution_report(warehouse_id: int, user: CurrentUser, db: DbSession,
+ 99                      period_from: Annotated[datetime | None, Query(alias="from")] = None,
+100                      period_to: Annotated[datetime | None, Query(alias="to")] = None) -> ExecutionReport:
+101     """Повертає кількість виконань за результатами, частку успіху, середню тривалість і довжину шляху."""
+102     WarehouseRepository(db).get(warehouse_id)
+103     return TaskRepository(db).execution_report(warehouse_id, period_from, period_to)
+
+Лістинг В.7 – Маршрути IoT-клієнта
+Файл app/api/v1/device.py
+  1 """Маршрути IoT-клієнта (Raspberry Pi маніпулятора). Автентифікація – заголовок X-Device-Key."""
+  2 from typing import Annotated
+  3 
+  4 from fastapi import APIRouter, File, Form, Response, UploadFile, status
+  5 
+  6 from app.api.deps import CurrentRobot, DbSession
+  7 from app.core.errors import NotFoundError
+  8 from app.core.storage import save_image
+  9 from app.models import CalibrationRun, Cell, Robot, RobotEvent, RobotTask, ScanRecord, TaskExecution, TelemetryRecord
+ 10 from app.repositories.inspection import ScanRepository
+ 11 from app.repositories.robots import RobotRepository
+ 12 from app.repositories.tasks import TaskRepository
+ 13 from app.repositories.warehouses import CellRepository
+ 14 from app.schemas.inspection import ScanRead
+ 15 from app.schemas.robot import (CalibrationRead, CalibrationReport, RobotEventCreate, RobotEventRead, RobotRead,
+ 16                                TelemetryCreate, TelemetryRead)
+ 17 from app.schemas.warehouse import CellRead
+ 18 from app.schemas.tasks import ExecutionDetail, ExecutionFinish, ExecutionRead, TaskRead
+ 19 
+ 20 router = APIRouter(prefix="/device", tags=["Device (IoT)"])
+ 21 
+ 22 
+ 23 @router.get("/me", response_model=RobotRead, summary="Конфігурація робота")
+ 24 def device_config(robot: CurrentRobot) -> Robot:
+ 25     """Повертає параметри робота: межі робочої зони, швидкість, вантажопідйомність."""
+ 26     return robot
+ 27 
+ 28 
+ 29 @router.get("/cells", response_model=list[CellRead], summary="Комірки складу робота")
+ 30 def device_cells(robot: CurrentRobot, db: DbSession) -> list[Cell]:
+ 31     """Повертає координати та QR-мітки комірок складу, за яким закріплений робот."""
+ 32     return CellRepository(db).list_for_warehouse(robot.warehouse_id)
+ 33 
+ 34 
+ 35 @router.post("/telemetry", response_model=TelemetryRead, status_code=status.HTTP_201_CREATED,
+ 36              summary="Надсилання телеметрії")
+ 37 def post_telemetry(data: TelemetryCreate, robot: CurrentRobot, db: DbSession) -> TelemetryRecord:
+ 38     """Приймає стан, координати, відстань від датчика і температуру процесора."""
+ 39     return RobotRepository(db).save_telemetry(robot, data)
+ 40 
+ 41 
+ 42 @router.post("/events", response_model=RobotEventRead, status_code=status.HTTP_201_CREATED,
+ 43              summary="Подія безпеки")
+ 44 def post_event(data: RobotEventCreate, robot: CurrentRobot, db: DbSession) -> RobotEvent:
+ 45     """Фіксує апаратну зупинку, порушення зони, спрацювання кінцевого вимикача або відновлення."""
+ 46     return RobotRepository(db).save_event(robot, data)
+ 47 
+ 48 
+ 49 @router.get("/tasks/next", response_model=TaskRead | None, summary="Наступне завдання")
+ 50 def next_task(robot: CurrentRobot, db: DbSession, response: Response) -> RobotTask | None:
+ 51     """Повертає наступне призначене завдання або 204, якщо черга порожня."""
+ 52     task = TaskRepository(db).next_for_robot(robot)
+ 53     if task is None:
+ 54         response.status_code = status.HTTP_204_NO_CONTENT
+ 55     return task
+ 56 
+ 57 
+ 58 @router.post("/tasks/{task_id}/start", response_model=ExecutionRead, status_code=status.HTTP_201_CREATED,
+ 59              summary="Початок виконання")
+ 60 def start_task(task_id: int, robot: CurrentRobot, db: DbSession) -> TaskExecution:
+ 61     """Створює архівний запис виконання і переводить завдання в стан «in_progress»."""
+ 62     repo = TaskRepository(db)
+ 63     return repo.start(repo.get(task_id), robot)
+ 64 
+ 65 
+ 66 @router.post("/executions/{execution_id}/finish", response_model=ExecutionDetail,
+ 67              summary="Завершення виконання")
+ 68 def finish_execution(execution_id: int, data: ExecutionFinish, robot: CurrentRobot,
+ 69                      db: DbSession) -> TaskExecution:
+ 70     """Приймає результат і траєкторію руху; оновлює залишки, завдання та замовлення."""
+ 71     repo = TaskRepository(db)
+ 72     return repo.finish(repo.get_execution(execution_id), robot, data)
+ 73 
+ 74 
+ 75 @router.post("/scans", response_model=ScanRead, status_code=status.HTTP_201_CREATED,
+ 76              summary="Сканування камерою")
+ 77 def post_scan(robot: CurrentRobot, db: DbSession,
+ 78               code: Annotated[str, Form(min_length=1, max_length=60)],
+ 79               task_id: Annotated[int | None, Form()] = None,
+ 80               distance_mm: Annotated[float | None, Form(ge=0, le=5000)] = None,
+ 81               image: Annotated[UploadFile | None, File()] = None) -> ScanRecord:
+ 82     """Зберігає розпізнаний код мітки, відстань до об'єкта і кадр камери (необов'язково)."""
+ 83     image_path = save_image(image, "scans") if image is not None else None
+ 84     return ScanRepository(db).scan_by_robot(robot, code, task_id, distance_mm, image_path)
+ 85 
+ 86 
+ 87 @router.get("/calibrations/next", response_model=CalibrationRead | None, summary="Запит на калібрування")
+ 88 def next_calibration(robot: CurrentRobot, db: DbSession, response: Response) -> CalibrationRun | None:
+ 89     """Повертає найстаріший запит на калібрування або 204."""
+ 90     run = RobotRepository(db).next_calibration(robot)
+ 91     if run is None:
+ 92         response.status_code = status.HTTP_204_NO_CONTENT
+ 93     return run
+ 94 
+ 95 
+ 96 @router.post("/calibrations/{run_id}", response_model=CalibrationRead, summary="Результат калібрування")
+ 97 def report_calibration(run_id: int, data: CalibrationReport, robot: CurrentRobot,
+ 98                        db: DbSession) -> CalibrationRun:
+ 99     """Оновлює стан калібрування (running, completed або failed) і зберігає результати."""
+100     run = db.get(CalibrationRun, run_id)
+101     if run is None or run.robot_id != robot.id:
+102         raise NotFoundError("Calibration", run_id)
+103     return RobotRepository(db).report_calibration(run, data)

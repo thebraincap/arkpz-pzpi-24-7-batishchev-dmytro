@@ -1,0 +1,7 @@
+# Додатково на Raspberry Pi (Raspberry Pi OS Bookworm).
+# picamera2 краще встановити системно: sudo apt install -y python3-picamera2
+# і створити віртуальне середовище з параметром --system-site-packages.
+-r requirements.txt
+gpiozero==2.0.1.post3
+adafruit-circuitpython-vl53l0x==3.6.19
+opencv-python-headless==5.1.0.95

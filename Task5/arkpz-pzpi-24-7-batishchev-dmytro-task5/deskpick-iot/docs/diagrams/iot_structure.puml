@@ -1,0 +1,70 @@
+@startuml iot_structure
+skinparam defaultFontName "DejaVu Sans"
+skinparam defaultFontSize 12
+skinparam shadowing false
+skinparam monochrome true
+skinparam componentStyle rectangle
+title Структура програмного забезпечення IoT-клієнта DeskPick
+
+node "Raspberry Pi 4/5 (Raspberry Pi OS, Python 3)" {
+  component "cli\n(командний рядок)" as CLI
+  component "local_api\n(HTTPS, X-Local-Token)" as LAPI
+  component "controller\n(цикл роботи, завдання,\nкалібрування, телеметрія)" as CTRL
+  package "logic — бізнес-логіка" {
+    component "filters\nмедіана, Калман,\nусічене середнє" as F
+    component "motion\nтрапецієподібний профіль,\nсинхронізація осей, кроки" as M
+    component "safety\nробоча зона, заборонені\nобласті, вторгнення" as S
+    component "picking\nпідрахунок одиниць,\nперевірка відбору" as P
+    component "calibration\nМНК для масштабу осей" as C
+  }
+  component "config\n(перевірка, JSON, змінні\nсередовища, secrets 0600)" as CFG
+  component "i18n\n(uk/en, мм/дюйми)" as I18N
+  package "net" {
+    component "client\nREST, повтори\nз експоненційною затримкою" as NC
+    database "outbox\n(SQLite)" as OB
+  }
+  package "hal — абстракція обладнання" {
+    component "base.Hardware" as HB
+    component "sim\n(симулятор)" as SIM
+    component "rpi\n(gpiozero, VL53L0X,\npicamera2 + OpenCV)" as RPI
+  }
+}
+
+node "Обладнання" {
+  [Крокові двигуни X/Y/Z\n(драйвери STEP/DIR)] as MOT
+  [Кінцеві вимикачі,\nкнопка аварійної зупинки] as SW
+  [Датчик відстані VL53L0X] as TOF
+  [Камера] as CAM
+  [Вакуумний захоплювач,\nсервопривід лотка] as GR
+}
+
+cloud "Сервер DeskPick\n(FastAPI, PostgreSQL)" as SRV
+actor "Сервісний інженер /\nмобільний застосунок" as ENG
+
+F -[hidden]down- P
+M -[hidden]down- C
+CFG -[hidden]down- I18N
+MOT -[hidden]right- SW
+CLI --> CTRL
+LAPI --> CTRL
+ENG --> LAPI : HTTPS
+ENG --> CLI : SSH
+CTRL --> F
+CTRL --> M
+CTRL --> S
+CTRL --> P
+CTRL --> C
+CTRL --> CFG
+CTRL --> I18N
+CTRL --> NC
+CTRL --> OB
+CTRL --> HB
+HB <|-- SIM
+HB <|-- RPI
+RPI --> MOT
+RPI --> SW
+RPI --> TOF
+RPI --> CAM
+RPI --> GR
+NC --> SRV : HTTPS, X-Device-Key\n/api/v1/device/*
+@enduml

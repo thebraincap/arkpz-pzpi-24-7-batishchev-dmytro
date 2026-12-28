@@ -1,0 +1,53 @@
+{
+  "server": {
+    "url": "http://localhost:8000",
+    "ca_cert": null,
+    "verify_tls": true,
+    "timeout_s": 10.0,
+    "poll_interval_s": 2.0,
+    "telemetry_interval_s": 5.0
+  },
+  "hardware": {
+    "backend": "sim",
+    "steps_per_mm_x": 80.0,
+    "steps_per_mm_y": 80.0,
+    "steps_per_mm_z": 400.0,
+    "max_speed_mm_s": 100.0,
+    "max_accel_mm_s2": 400.0,
+    "z_safe_mm": 115.0,
+    "grip_offset_mm": 2.0,
+    "sensor_floor_distance_mm": 150.0,
+    "trajectory_dt_s": 0.1,
+    "max_trajectory_points": 500
+  },
+  "safety": {
+    "zone_margin_mm": 5.0,
+    "keep_out_zones": [],
+    "intrusion_threshold_mm": 25.0,
+    "intrusion_hysteresis_mm": 15.0,
+    "intrusion_confirm_samples": 3,
+    "max_cpu_temp_c": 80.0
+  },
+  "sensor": {
+    "median_window": 5,
+    "kalman_q": 0.5,
+    "kalman_r": 9.0,
+    "samples_per_measurement": 15
+  },
+  "picking": {
+    "verify_count": true,
+    "min_confidence": 0.4,
+    "max_grip_attempts": 3
+  },
+  "local_api": {
+    "enabled": true,
+    "host": "127.0.0.1",
+    "port": 8443,
+    "tls_cert": null,
+    "tls_key": null
+  },
+  "ui": {
+    "language": "uk",
+    "units": "metric"
+  }
+}

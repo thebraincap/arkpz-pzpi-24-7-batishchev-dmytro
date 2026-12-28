@@ -1,0 +1,1928 @@
+МІНІСТЕРСТВО ОСВІТИ І НАУКИ УКРАЇНИ
+ХАРКІВСЬКИЙ НАЦІОНАЛЬНИЙ УНІВЕРСИТЕТ РАДІОЕЛЕКТРОНІКИ
+
+Кафедра програмної інженерії
+
+ЗВІТ
+з лабораторної роботи № 3
+з дисципліни «Аналіз та рефакторинг коду»
+
+Виконав: | Перевірив:
+ст. гр. ПЗПІ-24-7 | ст. викладач кафедри ПІ
+Батіщев Д. С. | асс. викл. Лапшин Д.Ю.
+
+Харків 2026
+
+1 ІСТОРІЯ ЗМІН
+
+Зміни в документі нотуються до таблиці 1.1.
+Таблиця 1.1 – Історія змін
+№ | Дата | Версія звіту | Опис змін та виправлень
+1 | 22.12.2026 | 0.1 | Створено звіт до лабораторної роботи № 3
+
+2 ЗАВДАННЯ
+
+Метою лабораторної роботи є розроблення бізнес-логіки та функцій адміністрування серверної частини програмної системи «DeskPick» (програмна система для комплектування складських замовлень настільним роботом), створеної в лабораторній роботі № 2.
+Завдання лабораторної роботи:
+– розробити бізнес-логіку серверної частини: математичні методи обробки даних планувальника черги, розбиття замовлення на рейси, оптимізації маршруту, вибору робота та аналітики;
+– розробити функції адміністрування: керування налаштуваннями, резервне копіювання й відновлення, експорт та імпорт даних і налаштувань, керування сертифікатами, журнал аудиту;
+– забезпечити локалізацію та інтернаціоналізацію (мови, кодування, формати дати й часу, місцевий час і UTC, метрична та імперська системи, сортування, напрямок тексту) і захист персональних даних (GDPR);
+– створити UML-діаграми діяльності та взаємодії для серверної частини;
+– перевірити роботу коду, завантажити його в GitHub-репозиторій і створити відеозапис перевірки.
+
+3 ОПИС ВИКОНАНОЇ РОБОТИ
+
+3.1 Архітектурні рішення
+
+Бізнес-логіку винесено в окремий шар сервісів app/services, розташований між маршрутами API і репозиторіями. Маршрути лише перевіряють права, викликають сервіс і формують відповідь; репозиторії відповідають за доступ до БД. Математичні методи (оцінка пріоритету, пакування в рейси, маршрутизація, ABC-класифікація, перетворення одиниць) реалізовано як чисті функції без звернень до БД, що дає змогу перевіряти їх модульними тестами окремо від API. Склад шару сервісів наведено в таблиці 3.1.
+Таблиця 3.1 – Модулі бізнес-логіки та адміністрування
+Модуль | Призначення
+scoring.py | Оцінка пріоритету замовлення S = w1·P + w2·U + w3·A
+packing.py | Розбиття відбору на рейси методом First Fit Decreasing, нижня межа кількості рейсів
+routing.py | Маршрут обходу комірок: метрика Чебишова, найближчий сусід, покращення 2-opt
+planner.py | Черга замовлень, резервування, вибір робота, створення роботозавдань-рейсів
+analytics.py | KPI складу, ABC-аналіз попиту, рекомендації розміщення товарів
+explanations.py | Збір фактів і пояснення нестачі та збоїв мовною моделлю Claude або правилами
+formatting.py | Інтернаціоналізація: одиниці вимірювання, часові пояси, формат чисел і дат
+settings.py | Системні налаштування з перевіркою (ваги черги, параметри LLM, строки зберігання)
+backup.py | Резервне копіювання й відновлення БД (стиснутий JSON, SHA-256, ротація)
+data_exchange.py | Експорт даних у JSON/CSV та імпорт товарів з перевіркою рядків
+certificates.py | Розбір сертифікатів X.509, контроль строку дії
+privacy.py | GDPR: експорт персональних даних, анонімізація, очищення телеметрії
+
+Зміни схеми БД оформлено міграцією Alembic 0002: до таблиці robot_tasks додано номер рейсу, кількість рейсів замовлення та масу вантажу рейсу, створено таблицю certificates. Загальна кількість операцій REST API зросла до 98; нові кінцеві точки наведено в таблиці 3.2. Діаграми діяльності та взаємодії наведено в додатку Б.
+Таблиця 3.2 – Нові кінцеві точки REST API
+Метод | Шлях | Призначення
+GET | /warehouses/{warehouse_id}/queue | Черга замовлень з оцінкою пріоритету
+POST | /orders/{order_id}/plan | Планування замовлення (рейси, маршрут, робот)
+POST | /warehouses/{warehouse_id}/plan-next | Планування наступного замовлення з черги
+POST | /orders/{order_id}/explain-shortage | Пояснення нестачі товару (LLM)
+POST | /executions/{execution_id}/explain | Пояснення невдалого комплектування (LLM)
+GET | /warehouses/{warehouse_id}/kpi | Ключові показники (KPI)
+GET | /warehouses/{warehouse_id}/abc-analysis | ABC-аналіз і рекомендації розміщення
+GET | /meta/locales | Підтримувані мови та формати
+GET | /admin/settings | Системні налаштування
+PUT | /admin/settings | Зміна налаштувань
+GET | /admin/settings/export | Експорт налаштувань (JSON)
+POST | /admin/settings/import | Імпорт налаштувань (JSON)
+GET | /admin/backups | Перелік резервних копій
+POST | /admin/backups | Створення резервної копії
+GET | /admin/backups/{name} | Завантаження резервної копії
+DELETE | /admin/backups/{name} | Видалення копії
+POST | /admin/backups/{name}/restore | Відновлення з копії
+POST | /admin/backups/upload-restore | Відновлення з файлу
+GET | /admin/export/{entity} | Експорт даних (JSON/CSV)
+GET | /admin/export | Перелік сутностей для експорту
+POST | /admin/import/products | Імпорт товарів (CSV/JSON)
+GET | /admin/certificates | Перелік сертифікатів
+POST | /admin/certificates | Завантаження сертифіката
+GET | /admin/certificates/{certificate_id}/pem | Завантаження PEM
+DELETE | /admin/certificates/{certificate_id} | Видалення сертифіката
+GET | /admin/audit-log | Журнал аудиту
+GET | /admin/system/status | Стан системи
+POST | /admin/maintenance/purge-telemetry | Очищення телеметрії
+POST | /admin/users/{user_id}/anonymize | Анонімізація користувача
+GET | /users/me/personal-data | Експорт власних персональних даних
+
+3.2 Черга замовлень і оцінка пріоритету
+
+Порядок обробки замовлень визначає інтегральна оцінка (лістинг В.1):
+S = w1·P + w2·U + w3·A,
+де P = (p − 1)/4 – нормований пріоритет p ∈ [1; 5]; U = 1 / (1 + max(0, Tд − Tзараз − Tвик)/τ) – терміновість, що дорівнює 1, коли запасу часу до дедлайну Tд з урахуванням оцінки тривалості виконання Tвик немає, і прямує до 0 за великого запасу (τ – масштаб, за замовчуванням 1800 с); A = min(1, Tочік/Tmax) – «старіння» замовлення, яке запобігає нескінченному відкладенню замовлень із низьким пріоритетом (Tmax = 3600 с). Для замовлення без дедлайну U = 0.
+Вагові коефіцієнти w1 = 0,5, w2 = 0,35, w3 = 0,15 адміністратор змінює без перезапуску сервера; схема налаштувань перевіряє, що їх сума дорівнює 1, тому S завжди лежить у діапазоні [0; 1]. До планування Tвик оцінюється як кількість позицій × середня тривалість кроку, після планування – як сума запланованих тривалостей рейсів.
+Черга (GET /warehouses/{id}/queue) сортується за трьома ключами: спочатку замовлення, для яких достатньо незарезервованого залишку, далі за спаданням S, за рівності – старші. Для кожного елемента повертаються складові P, U, A, запас часу та перелік товарів, яких бракує. Під час демонстрації замовлення SHOP-1003 із пріоритетом 3 і дедлайном через 20 хв отримало S = 0,4626 (U = 0,61) і випередило замовлення SHOP-1001 з пріоритетом 4 (S = 0,3753), а замовлення SHOP-1004 з максимальним пріоритетом опинилося в кінці черги через нестачу товару.
+
+3.3 Розбиття замовлення на рейси
+
+Вантажопідйомність малого маніпулятора обмежена (за замовчуванням 200 г), тому замовлення може потребувати кількох рейсів до пункту пакування. Задача зводиться до одновимірної задачі пакування в контейнери (bin packing), яка є NP-складною. Обрано евристику First Fit Decreasing (лістинг В.2): рядки відбору (товар × комірка) сортуються за спаданням маси m·q, і кожен рядок розміщується в перший рейс, де вистачає вільної вантажопідйомності; якщо рядок не вміщується повністю, він ділиться поштучно між рейсами. Для FFD доведено оцінку FFD ≤ 11/9·OPT + 6/9, а складність становить O(n·k), де n – кількість рядків, k – кількість рейсів.
+Разом із результатом сервер повертає нижню межу кількості рейсів ⌈Σ m·q / C⌉, що дає змогу оцінити якість розв’язку. Якщо маса однієї одиниці перевищує вантажопідйомність робота, планування скасовується з відкатом резервів і повідомленням item_too_heavy. У демонстраційних даних замовлення SHOP-1003 масою 237,5 г розбито на 2 рейси, що збігається з нижньою межею.
+
+3.4 Оптимізація маршруту та вибір робота
+
+Приводи осей X і Y маніпулятора працюють одночасно, тому час переходу між точками визначається метрикою Чебишова: t(a, b) = max(|xa − xb|, |ya − yb|) / v. Маршрут рейсу – замкнений цикл «пункт пакування → комірки → пункт пакування», тобто задача комівояжера. Початковий маршрут будується жадібним методом найближчого сусіда (O(n²)), після чого покращується локальним пошуком 2-opt: для кожної пари позицій i < j відрізок маршруту розвертається, і зміна приймається, якщо час зменшується; ітерації повторюються до відсутності покращень (лістинг В.3). Для кількох комірок у рейсі обидва методи працюють за мілісекунди.
+Тривалість рейсу оцінюється як час переміщень плюс для кожного відбору час захоплення та подвійний хід осі Z: T = Σ t + nвідб·(tзахоп + 2·z / v). Сервер порівнює оптимізований маршрут із базовим порядком (порядок позицій у замовленні): для замовлення SHOP-1001 із чотирма комірками час переміщень зменшився з 11,4 до 10,0 с (на 12,3 %).
+Робот обирається серед роботів складу, які не перебувають в аварійній зупинці, мають стан idle або busy і вантажопідйомність не меншу за масу найважчої одиниці. Перевага надається роботу з найменшим навантаженням – сумою запланованих тривалостей активних завдань, за рівності – вільному роботу. Якщо придатного робота немає, завдання створюються без призначення і можуть бути призначені вручну. Кроки кожного рейсу зберігаються в порядку маршруту, тому IoT-клієнт виконує їх послідовно (лістинг В.4). Замовлення отримує статус picked лише після успішного завершення останнього рейсу.
+
+3.5 Аналітика: KPI та ABC-аналіз
+
+Звіт KPI (GET /warehouses/{id}/kpi, лістинг В.5) за період (за замовчуванням останні 7 діб) містить:
+– пропускну здатність – кількість укомплектованих замовлень за годину;
+– середню тривалість циклу від створення замовлення до завершення комплектації;
+– частку замовлень, виконаних до дедлайну, і частку невдалих виконань;
+– кількість і масу відібраних одиниць;
+– ефективність маршруту – відношення запланованої довжини шляху до фактичної довжини траєкторії;
+– завантаженість кожного робота – частку часу періоду, протягом якого він виконував завдання.
+ABC-аналіз класифікує товари за часткою у відібраних одиницях: товари сортуються за спаданням попиту, обчислюється накопичена частка; клас A – до 80 %, B – до 95 %, C – решта (правило Парето), товари без попиту відносяться до класу C. На основі класів формуються рекомендації розміщення: товар класу A, найближча комірка якого розташована від пункту пакування далі, ніж комірка відповідного рангу, пропонується перемістити до ближчої вільної комірки або обміняти з товаром класу C. Для кожної рекомендації наведено скорочення відстані.
+
+3.6 Пояснення нестачі та невдалого комплектування
+
+Відповідно до Vision & Scope система пояснює причини нестачі товару та невдалого комплектування. Пояснення формується у два етапи (лістинг В.6). Спочатку з БД збираються структуровані факти: для нестачі – потрібна кількість, залишок, резерв іншими замовленнями, товар у вимкнених комірках, відкриті розбіжності; для збою – результат, код помилки IoT-клієнта, події безпеки й коди помилок телеметрії у вікні виконання, заплановані та відібрані одиниці, розбіжності, зафіксовані оператором.
+Далі текст формує мовна модель Claude через офіційний SDK Anthropic (модель задається в налаштуваннях, за замовчуванням claude-opus-5-6, адаптивне міркування з низьким рівнем зусиль, серверний резервний перехід на іншу модель у разі відмови). Системна інструкція вимагає пояснити найімовірнішу причину та наступні кроки мовою користувача, спираючись лише на надані факти. Моделі передаються тільки технічні дані без персональних даних. Якщо LLM вимкнено, ключ API не задано, модель відмовила або сталася помилка мережі, ліміту чи сервера, використовується детермінований генератор на правилах із довідником кодів помилок українською та англійською мовами. Під час завершення невдалого виконання IoT-клієнтом пояснення на правилах зберігається одразу, щоб не затримувати відповідь пристрою; пояснення від LLM менеджер запитує окремо (POST /executions/{id}/explain). Відповідь містить поле source (llm або rules), тому користувач завжди знає джерело пояснення.
+
+3.7 Функції адміністрування
+
+Усі функції адміністрування доступні лише ролі admin, а кожна дія записується в журнал аудиту (лістинги В.7–В.9).
+– Налаштування. Параметри бізнес-логіки (ваги черги, τ, Tmax, тривалість кроку, хід осі Z, автопризначення, модель LLM, строк зберігання телеметрії, кількість резервних копій, поріг попередження про сертифікати) зберігаються в таблиці system_settings і перевіряються схемою Pydantic; невідомі поля відхиляються. У журнал записуються лише змінені значення у вигляді пар «було – стало». Налаштування можна експортувати у файл JSON та імпортувати на іншому сервері.
+– Резервне копіювання. Копія містить усі таблиці у порядку залежностей зовнішніх ключів і версію схеми Alembic, записується у стиснутий JSON, для неї обчислюється SHA-256; найстаріші копії понад ліміт видаляються. Обраний формат не залежить від наявності утиліти pg_dump у контейнері сервера. Ім’я файлу перевіряється регулярним виразом, що унеможливлює обхід каталогів.
+– Відновлення. Потребує явного підтвердження confirm=true; перед заміною даних автоматично створюється страхувальна копія. Відновлення виконується в одній транзакції (TRUNCATE, вставлення, синхронізація послідовностей id), тому за будь-якої помилки дані залишаються без змін. Відновити можна як копію з сервера, так і завантажений файл.
+– Експорт та імпорт даних. Сутності products, stock, cells, orders, executions, audit експортуються в JSON або CSV (UTF-8 з BOM, роздільник «,» або «;»). Імпорт товарів з CSV чи JSON оновлює записи за SKU, приймає десяткову кому, перевіряє кожен рядок і повертає звіт із номерами помилкових рядків; режим dry_run дає змогу перевірити файл без змін у БД.
+– Сертифікати. Адміністратор завантажує PEM-сертифікати X.509 для сервера, клієнтів і пристроїв. Сервер розбирає їх бібліотекою cryptography, зберігає суб’єкт, видавця, серійний номер, відбиток SHA-256, алгоритм і довжину ключа, альтернативні імена та строк дії; статус (valid, expiring, expired) обчислюється під час запиту. Файли із закритим ключем відхиляються – закриті ключі не зберігаються в БД.
+– Журнал аудиту та стан системи. Журнал фільтрується за користувачем, дією, сутністю та періодом. Звіт про стан містить версію, розмір БД, кількість записів у таблицях, кількість копій і час останньої, кількість сертифікатів, що потребують уваги, та стан LLM.
+
+3.8 Локалізація та інтернаціоналізація
+
+– Мова відповідей і повідомлень про помилки визначається заголовком Accept-Language (uk, en); каталоги повідомлень доповнено ключами нових помилок. Тексти пояснень формуються мовою запиту.
+– Кодування – UTF-8 в БД, API та файлах експорту; CSV записується з BOM для коректного відкриття кирилиці в табличних редакторах.
+– Час зберігається в UTC (TIMESTAMP WITH TIME ZONE). Звіти містять машинні значення в UTC та блок display з датами в часовому поясі користувача (поле профілю або параметр tz), відформатованими бібліотекою Babel за правилами мови: «22 груд. 2026 р., 14:00:00» / «Dec 22, 2026, 7:00:00 AM».
+– Величини зберігаються в СІ (г, мм) і перетворюються під час відображення в метричну (г, кг, мм, м) або імперську систему (oz, lb, in, ft) відповідно до налаштування unit_system.
+– Числа форматуються за мовою (1 234,5 / 1,234.5), тривалості – словами («31 секунда» / «31 seconds»).
+– Текстові поля сортуються з колаціями ICU uk-UA і en-US. Кінцева точка /meta/locales повідомляє клієнтам напрямок тексту (ltr) та приклади форматів, що дає змогу додати мову з напрямком rtl без змін клієнтів.
+
+3.9 Захист даних
+
+– Право на доступ і перенесення (ст. 15, 20 GDPR): кожен користувач завантажує всі свої дані (профіль, дії в журналі, підтвердження, сканування, розбіжності) у форматі JSON.
+– Право на забуття (ст. 17): адміністратор анонімізує користувача – ПІБ і e-mail замінюються, вхід блокується, коментарі розбіжностей видаляються, а облікові операції зберігаються без ідентифікації особи. Анонімізувати власний обліковий запис заборонено.
+– Мінімізація даних: телеметрія, старша за налаштований строк, видаляється; мовній моделі не передаються персональні дані.
+– Сертифікати контролюються за строком дії; закриті ключі та ключ Anthropic API зберігаються лише у змінних середовища, а ключі пристроїв – у вигляді хешу SHA-256.
+– Резервні копії мають контрольну суму, а відновлення фіксується в журналі аудиту з іменем страхувальної копії.
+
+3.10 Обробка помилок і якість коду
+
+Порушення правил предметної області генерують винятки AppError з кодом локалізованого повідомлення; централізовані обробники перетворюють їх на відповіді з єдиною структурою. Резервування з нестачею переводить замовлення в awaiting_stock і відкочує часткові резерви; помилка пакування відкочує транзакцію; помилки розбору файлів (кодування, JSON, CSV, PEM, gzip) перехоплюються і повертаються як 400 з описом причини; помилки Anthropic API обробляються ланцюжком від конкретних до загальних (з’єднання, ліміт, статус) з переходом на генератор правил. Для колекцій використано словники з групуванням (defaultdict), множини для перевірки дублікатів і незмінні кортежі для констант. Функції мають анотації типів і документаційні рядки, імена відповідають PEP 8, а код перевірено статичним аналізатором pyflakes.
+
+3.11 Перевірка роботи
+
+Набір автоматизованих тестів розширено до 80: модульні тести математичних методів (test_algorithms.py), інтеграційні тести планування, аналітики й пояснень (test_planning.py) та адміністрування (test_admin.py). Взаємодію з Anthropic API перевірено підставним клієнтом: тест перевіряє параметри запиту, використання відповіді моделі та перехід на правила в разі відмови. Усі 80 тестів пройдено успішно (таблиця 3.3). Міграцію перевірено командами alembic upgrade, downgrade і check.
+Таблиця 3.3 – Результати автоматизованого тестування
+№ | Тест | Результат
+1 | test_admin.py::test_settings_roundtrip_and_validation | пройдено
+2 | test_admin.py::test_admin_endpoints_forbidden_for_operator | пройдено
+3 | test_admin.py::test_backup_and_restore | пройдено
+4 | test_admin.py::test_backup_name_traversal_and_invalid_upload | пройдено
+5 | test_admin.py::test_export_csv_utf8_and_json | пройдено
+6 | test_admin.py::test_import_products_with_errors_and_dry_run | пройдено
+7 | test_admin.py::test_certificates | пройдено
+8 | test_admin.py::test_personal_data_export_and_anonymize | пройдено
+9 | test_admin.py::test_purge_telemetry | пройдено
+10 | test_algorithms.py::test_priority_component_normalizes_range | пройдено
+11 | test_algorithms.py::test_urgency_grows_as_deadline_approaches | пройдено
+12 | test_algorithms.py::test_age_component_saturates | пройдено
+13 | test_algorithms.py::test_old_low_priority_order_overtakes_new_one | пройдено
+14 | test_algorithms.py::test_settings_reject_weights_not_summing_to_one | пройдено
+15 | test_algorithms.py::test_ffd_respects_capacity_and_splits_lines | пройдено
+16 | test_algorithms.py::test_ffd_rejects_unit_heavier_than_payload | пройдено
+17 | test_algorithms.py::test_chebyshev_travel_time | пройдено
+18 | test_algorithms.py::test_two_opt_never_worse_than_nearest_neighbour | пройдено
+19 | test_algorithms.py::test_abc_classification_pareto | пройдено
+20 | test_algorithms.py::test_unit_conversion_and_localized_format | пройдено
+21 | test_algorithms.py::test_certificate_status_thresholds | пройдено
+22 | test_auth.py::test_first_user_is_admin_and_second_is_operator | пройдено
+23 | test_auth.py::test_duplicate_email_is_rejected_case_insensitive | пройдено
+24 | test_auth.py::test_login_with_wrong_password_is_localized | пройдено
+25 | test_auth.py::test_refresh_returns_new_tokens | пройдено
+26 | test_auth.py::test_profile_update_validates_time_zone | пройдено
+27 | test_auth.py::test_protected_endpoint_requires_token | пройдено
+28 | test_auth.py::test_operator_cannot_manage_users_or_products | пройдено
+29 | test_auth.py::test_admin_changes_role_and_deactivates_user | пройдено
+30 | test_auth.py::test_admin_cannot_delete_self | пройдено
+31 | test_inspection.py::test_mobile_scan_returns_cell_and_stock | пройдено
+32 | test_inspection.py::test_robot_camera_scan_with_image | пройдено
+33 | test_inspection.py::test_confirm_physical_picking | пройдено
+34 | test_inspection.py::test_discrepancy_with_photo_and_resolution | пройдено
+35 | test_inspection.py::test_upload_rejects_non_image | пройдено
+36 | test_orders.py::test_create_order_stores_deadline_in_utc | пройдено
+37 | test_orders.py::test_order_requires_timezone_and_existing_products | пройдено
+38 | test_orders.py::test_update_and_cancel_flow | пройдено
+39 | test_orders.py::test_filter_orders_by_status | пройдено
+40 | test_orders.py::test_product_used_in_order_cannot_be_deleted | пройдено
+41 | test_planning.py::test_queue_orders_by_score | пройдено
+42 | test_planning.py::test_queue_marks_shortage | пройдено
+43 | test_planning.py::test_plan_order_auto_assigns_and_optimizes | пройдено
+44 | test_planning.py::test_plan_splits_into_trips_by_payload | пройдено
+45 | test_planning.py::test_plan_rejects_item_heavier_than_payload | пройдено
+46 | test_planning.py::test_plan_with_shortage_sets_awaiting_stock | пройдено
+47 | test_planning.py::test_plan_next_and_empty_queue | пройдено
+48 | test_planning.py::test_operator_cannot_plan | пройдено
+49 | test_planning.py::test_kpi_and_abc_after_execution | пройдено
+50 | test_planning.py::test_failed_execution_gets_rule_based_explanation | пройдено
+51 | test_planning.py::test_shortage_explanation | пройдено
+52 | test_planning.py::test_llm_explainer_uses_claude_response_and_falls_back | пройдено
+53 | test_planning.py::test_meta_locales | пройдено
+54 | test_planning.py::test_order_picked_only_after_last_trip | пройдено
+55 | test_products.py::test_product_crud_and_search | пройдено
+56 | test_products.py::test_product_validation | пройдено
+57 | test_products.py::test_pagination | пройдено
+58 | test_products.py::test_not_found_is_localized | пройдено
+59 | test_robots.py::test_register_robot_returns_device_key_once | пройдено
+60 | test_robots.py::test_device_sends_telemetry | пройдено
+61 | test_robots.py::test_device_key_is_checked_and_can_be_rotated | пройдено
+62 | test_robots.py::test_emergency_stop_blocks_robot_until_resumed | пройдено
+63 | test_robots.py::test_calibration_requested_from_mobile_and_reported_by_device | пройдено
+64 | test_robots.py::test_robot_for_missing_warehouse | пройдено
+65 | test_tasks.py::test_task_reserves_stock_and_builds_steps | пройдено
+66 | test_tasks.py::test_insufficient_stock_is_rejected | пройдено
+67 | test_tasks.py::test_manual_reassignment | пройдено
+68 | test_tasks.py::test_operator_cannot_reassign | пройдено
+69 | test_tasks.py::test_device_executes_task_and_archive_is_saved | пройдено
+70 | test_tasks.py::test_failed_execution_releases_reservations | пройдено
+71 | test_tasks.py::test_stopped_robot_cannot_start_and_bad_trajectory_rejected | пройдено
+72 | test_tasks.py::test_cancel_task_and_order | пройдено
+73 | test_warehouses.py::test_warehouse_creation_generates_cell_grid | пройдено
+74 | test_warehouses.py::test_warehouse_name_must_be_unique | пройдено
+75 | test_warehouses.py::test_warehouse_rejects_unknown_time_zone | пройдено
+76 | test_warehouses.py::test_warehouses_sorted_with_ukrainian_collation | пройдено
+77 | test_warehouses.py::test_put_stock_and_summary | пройдено
+78 | test_warehouses.py::test_stock_respects_cell_capacity_and_weight | пройдено
+79 | test_warehouses.py::test_cell_holds_single_sku | пройдено
+80 | test_warehouses.py::test_warehouse_with_stock_cannot_be_deleted | пройдено
+
+Наскрізну перевірку виконано на чистій БД, створеній міграціями: скрипт scripts/seed_demo.py заповнив систему даними, побудував чергу і спланував перше замовлення, після чого імітатор IoT-клієнта виконав успішний і невдалий рейси. Вивід наведено нижче.
+ 1 Склад #1: 24 комірок, товарів: 6
+ 2 Мітка комірки A2 для сканування: DP1-A2
+ 3 Черга замовлень (S = w1·P + w2·U + w3·A):
+ 4   1. #3 SHOP-1003: S=0.4626 (P=0.5, U=0.6073, A=0.0), залишків достатньо: True
+ 5   2. #1 SHOP-1001: S=0.3753 (P=0.75, U=0.0008, A=0.0), залишків достатньо: True
+ 6   3. #2 SHOP-1002: S=0.125 (P=0.25, U=0.0, A=0.0), залишків достатньо: True
+ 7   4. #4 SHOP-1004: S=0.5 (P=1.0, U=0.0, A=0.0), залишків достатньо: False
+ 8 Сплановано замовлення #3: рейсів 2 (нижня межа 2), час переміщень 12.6 с замість 14.0 с (−10.0 %), робот #1
+ 9 Робот #1, ключ пристрою (X-Device-Key): BkK1tt292hpK_akyJQT50HIzA7hRm_nZwIDjN1bp4y8
+10 
+11 $ python scripts/device_simulator.py <key>
+12 Робот Picker-1: зона 450×350×120 мм
+13 Виконання #1 завдання #1 розпочато
+14   Сканування DP1-D4: збіг=True
+15   Сканування DP1-C6: збіг=True
+16   Сканування DP1-B4: збіг=True
+17 Завершено: success, шлях 1259.5 мм, 12.595 с, точок 10
+18 $ python scripts/device_simulator.py <key> --fail grip_failed
+19 Робот Picker-1: зона 450×350×120 мм
+20 Виконання #2 завдання #2 розпочато
+21   Сканування DP1-D4: збіг=True
+22 Завершено: failed, шлях 546.5 мм, 5.465 с, точок 4
+23 Пояснення: Виконання 2 завершилося з результатом «failed»: відібрано 0 з 1 од. Імовірна причина: захоплювач не втримав товар – перевірте вакуумну присоску/губки та масу товару.
+
+4 ВИСНОВКИ
+
+У результаті виконання лабораторної роботи розроблено бізнес-логіку серверної частини DeskPick: чергу замовлень з інтегральною оцінкою пріоритету, розбиття замовлень на рейси методом First Fit Decreasing, оптимізацію маршруту маніпулятора методами найближчого сусіда та 2-opt за метрикою Чебишова, автоматичний вибір робота, KPI складу, ABC-аналіз з рекомендаціями розміщення та пояснення нестачі й збоїв мовною моделлю Claude з резервним генератором на правилах. Реалізовано функції адміністрування: налаштування з експортом та імпортом, резервне копіювання й транзакційне відновлення, експорт та імпорт даних, керування сертифікатами, журнал аудиту, стан системи, а також функції GDPR. Забезпечено локалізацію та інтернаціоналізацію звітів. Працездатність підтверджено 80 автоматизованими тестами та наскрізною перевіркою з імітатором IoT-клієнта.
+
+ДОДАТОК А
+Посилання на репозиторій
+
+Посилання на програмний код: https://github.com/thebraincap/arkpz-pzpi-24-7-batishchev-dmytro/tree/main/Task3
+
+ДОДАТОК Б
+Графічні матеріали
+
+Рисунок Б.1 – UML-діаграма діяльності: планування та виконання замовлення
+
+Рисунок Б.2 – UML-діаграма діяльності: відновлення бази даних з резервної копії
+
+Рисунок Б.3 – UML-діаграма взаємодії: планування замовлення та його виконання роботом
+
+Рисунок Б.4 – UML-діаграма взаємодії: пояснення невдалого комплектування
+
+ДОДАТОК В
+Програмний код
+
+Лістинг В.1 – Оцінка пріоритету замовлення
+Файл app/services/scoring.py
+ 1 """Оцінка пріоритету замовлень у черзі.
+ 2 
+ 3 S = w1·P + w2·U + w3·A, де
+ 4   P = (priority − 1) / 4                                 – нормований пріоритет (1…5 → 0…1);
+ 5   U = 1 / (1 + max(0, T_deadline − T_now − T_exec) / τ)  – терміновість (1, якщо запасу часу немає);
+ 6   A = min(1, T_wait / T_max)                              – «старіння», що запобігає голодуванню.
+ 7 """
+ 8 from dataclasses import dataclass
+ 9 from datetime import datetime
+10 
+11 from app.services.settings import SystemSettings
+12 
+13 
+14 @dataclass(frozen=True)
+15 class ScoreBreakdown:
+16     """Складові оцінки пріоритету замовлення."""
+17 
+18     priority: float
+19     urgency: float
+20     age: float
+21     score: float
+22     slack_s: float | None
+23 
+24 
+25 def priority_component(priority: int) -> float:
+26     """Нормує пріоритет 1…5 у діапазон 0…1."""
+27     return (min(max(priority, 1), 5) - 1) / 4
+28 
+29 
+30 def urgency_component(deadline: datetime | None, now: datetime, execution_s: float,
+31                       tau_s: float) -> tuple[float, float | None]:
+32     """Повертає терміновість U і запас часу (с). Без дедлайну U = 0."""
+33     if deadline is None:
+34         return 0.0, None
+35     slack = (deadline - now).total_seconds() - execution_s
+36     return 1.0 / (1.0 + max(0.0, slack) / tau_s), slack
+37 
+38 
+39 def age_component(created_at: datetime, now: datetime, max_wait_s: float) -> float:
+40     """Повертає нормований час очікування A = min(1, T_wait / T_max)."""
+41     waited = max(0.0, (now - created_at).total_seconds())
+42     return min(1.0, waited / max_wait_s)
+43 
+44 
+45 def score_order(priority: int, deadline: datetime | None, created_at: datetime, now: datetime,
+46                 execution_s: float, config: SystemSettings) -> ScoreBreakdown:
+47     """Обчислює інтегральну оцінку S та її складові."""
+48     p = priority_component(priority)
+49     u, slack = urgency_component(deadline, now, execution_s, config.urgency_tau_s)
+50     a = age_component(created_at, now, config.max_wait_s)
+51     score = (config.queue_weight_priority * p + config.queue_weight_urgency * u
+52              + config.queue_weight_age * a)
+53     return ScoreBreakdown(round(p, 4), round(u, 4), round(a, 4), round(score, 4),
+54                           round(slack, 1) if slack is not None else None)
+
+Лістинг В.2 – Розбиття відбору на рейси (First Fit Decreasing)
+Файл app/services/packing.py
+ 1 """Розбиття відбору на рейси за вантажопідйомністю робота (First Fit Decreasing).
+ 2 
+ 3 Задача – варіант одновимірної задачі пакування в контейнери: «предмети» – рядки відбору
+ 4 (товар × комірка) масою m·q, «контейнер» – рейс із місткістю, що дорівнює max_payload_g.
+ 5 Рядок, який не вміщується цілком, ділиться поштучно між рейсами. FFD гарантує не більше
+ 6 11/9·OPT + 6/9 рейсів; нижня межа – ⌈Σm / C⌉.
+ 7 """
+ 8 from collections.abc import Hashable, Sequence
+ 9 from dataclasses import dataclass, field
+10 from math import ceil, floor
+11 
+12 
+13 class ItemTooHeavyError(ValueError):
+14     """Одиниця товару важча за вантажопідйомність робота."""
+15 
+16     def __init__(self, key: Hashable, unit_weight_g: float, capacity_g: float) -> None:
+17         super().__init__(f"unit {key} weighs {unit_weight_g} g > capacity {capacity_g} g")
+18         self.key = key
+19         self.unit_weight_g = unit_weight_g
+20         self.capacity_g = capacity_g
+21 
+22 
+23 @dataclass(frozen=True)
+24 class PickLine:
+25     """Рядок відбору: ключ (наприклад, (позиція, комірка)), маса одиниці та кількість."""
+26 
+27     key: Hashable
+28     unit_weight_g: float
+29     quantity: int
+30 
+31     @property
+32     def weight_g(self) -> float:
+33         """Загальна маса рядка."""
+34         return self.unit_weight_g * self.quantity
+35 
+36 
+37 @dataclass
+38 class Trip:
+39     """Рейс робота: рядки відбору та сумарна маса."""
+40 
+41     capacity_g: float
+42     lines: list[tuple[Hashable, int]] = field(default_factory=list)
+43     load_g: float = 0.0
+44 
+45     @property
+46     def free_g(self) -> float:
+47         """Вільна вантажопідйомність."""
+48         return self.capacity_g - self.load_g
+49 
+50     def add(self, key: Hashable, unit_weight_g: float, quantity: int) -> None:
+51         """Додає до рейсу quantity одиниць рядка."""
+52         self.lines.append((key, quantity))
+53         self.load_g = round(self.load_g + unit_weight_g * quantity, 3)
+54 
+55 
+56 def lower_bound(lines: Sequence[PickLine], capacity_g: float) -> int:
+57     """Нижня межа кількості рейсів ⌈Σm / C⌉."""
+58     total = sum(line.weight_g for line in lines)
+59     return ceil(round(total / capacity_g, 9)) if total > 0 else 0
+60 
+61 
+62 def first_fit_decreasing(lines: Sequence[PickLine], capacity_g: float) -> list[Trip]:
+63     """Розподіляє рядки відбору між рейсами методом First Fit Decreasing із поштучним діленням."""
+64     if capacity_g <= 0:
+65         raise ValueError("capacity must be positive")
+66     trips: list[Trip] = []
+67     # Сортування за спаданням маси рядка – ключова евристика FFD.
+68     for line in sorted(lines, key=lambda item: item.weight_g, reverse=True):
+69         if line.unit_weight_g > capacity_g:
+70             raise ItemTooHeavyError(line.key, line.unit_weight_g, capacity_g)
+71         remaining = line.quantity
+72         while remaining > 0:
+73             # First Fit: перший рейс, у який уміщується хоча б одна одиниця.
+74             trip = next((t for t in trips if t.free_g + 1e-9 >= line.unit_weight_g), None)
+75             if trip is None:
+76                 trip = Trip(capacity_g)
+77                 trips.append(trip)
+78             fits = min(remaining, floor((trip.free_g + 1e-9) / line.unit_weight_g))
+79             trip.add(line.key, line.unit_weight_g, fits)
+80             remaining -= fits
+81     return trips
+
+Лістинг В.3 – Оптимізація маршруту (найближчий сусід, 2-opt)
+Файл app/services/routing.py
+ 1 """Оптимізація маршруту обходу комірок у рейсі.
+ 2 
+ 3 Приводи осей X і Y маніпулятора працюють одночасно, тому час переходу між точками
+ 4 визначається метрикою Чебишова: t(a, b) = max(|Δx|, |Δy|) / v. Маршрут – замкнений цикл
+ 5 «пункт пакування → комірки → пункт пакування» (задача комівояжера). Початковий розв'язок
+ 6 будується методом найближчого сусіда, далі покращується локальним пошуком 2-opt.
+ 7 """
+ 8 from collections.abc import Sequence
+ 9 from dataclasses import dataclass
+10 from math import hypot
+11 
+12 Point = tuple[float, float]
+13 
+14 
+15 def travel_time_s(a: Point, b: Point, speed_mm_s: float) -> float:
+16     """Час переходу між точками за метрикою Чебишова."""
+17     return max(abs(a[0] - b[0]), abs(a[1] - b[1])) / speed_mm_s
+18 
+19 
+20 def route_time_s(start: Point, points: Sequence[Point], order: Sequence[int], speed_mm_s: float) -> float:
+21     """Час проходження замкненого маршруту start → points[order] → start."""
+22     path = [start, *(points[i] for i in order), start]
+23     return sum(travel_time_s(a, b, speed_mm_s) for a, b in zip(path, path[1:]))
+24 
+25 
+26 def route_length_mm(start: Point, points: Sequence[Point], order: Sequence[int]) -> float:
+27     """Евклідова довжина замкненого маршруту в площині XY."""
+28     path = [start, *(points[i] for i in order), start]
+29     return sum(hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(path, path[1:]))
+30 
+31 
+32 def nearest_neighbour(start: Point, points: Sequence[Point], speed_mm_s: float) -> list[int]:
+33     """Будує маршрут, щоразу переходячи до найближчої невідвіданої точки."""
+34     unvisited = set(range(len(points)))
+35     order: list[int] = []
+36     current = start
+37     while unvisited:
+38         nearest = min(unvisited, key=lambda i: (travel_time_s(current, points[i], speed_mm_s), i))
+39         order.append(nearest)
+40         unvisited.remove(nearest)
+41         current = points[nearest]
+42     return order
+43 
+44 
+45 def two_opt(start: Point, points: Sequence[Point], order: list[int], speed_mm_s: float,
+46             max_rounds: int = 50) -> list[int]:
+47     """Покращує маршрут перестановками 2-opt (розворот відрізка), поки є виграш."""
+48     best = list(order)
+49     best_time = route_time_s(start, points, best, speed_mm_s)
+50     for _ in range(max_rounds):
+51         improved = False
+52         for i in range(len(best) - 1):
+53             for j in range(i + 1, len(best)):
+54                 candidate = best[:i] + best[i:j + 1][::-1] + best[j + 1:]
+55                 candidate_time = route_time_s(start, points, candidate, speed_mm_s)
+56                 if candidate_time + 1e-9 < best_time:
+57                     best, best_time, improved = candidate, candidate_time, True
+58         if not improved:
+59             break
+60     return best
+61 
+62 
+63 @dataclass(frozen=True)
+64 class RoutePlan:
+65     """Результат оптимізації маршруту."""
+66 
+67     order: list[int]
+68     travel_time_s: float
+69     length_mm: float
+70     baseline_time_s: float
+71 
+72 
+73 def optimize_route(start: Point, points: Sequence[Point], speed_mm_s: float) -> RoutePlan:
+74     """Повертає оптимізований порядок обходу та показники порівняно з вихідним порядком."""
+75     baseline = list(range(len(points)))
+76     order = two_opt(start, points, nearest_neighbour(start, points, speed_mm_s), speed_mm_s)
+77     return RoutePlan(order=order,
+78                      travel_time_s=round(route_time_s(start, points, order, speed_mm_s), 3),
+79                      length_mm=round(route_length_mm(start, points, order), 1),
+80                      baseline_time_s=round(route_time_s(start, points, baseline, speed_mm_s), 3))
+
+Лістинг В.4 – Планувальник: черга, вибір робота, створення рейсів
+Файл app/services/planner.py
+  1 """Планувальник: черга замовлень, розбиття на рейси, маршрут і вибір робота."""
+  2 from collections import defaultdict
+  3 from dataclasses import dataclass, field
+  4 from datetime import datetime, timezone
+  5 
+  6 from sqlalchemy import func, select
+  7 from sqlalchemy.orm import Session
+  8 
+  9 from app.core.errors import AppError
+ 10 from app.models import Cell, Order, Product, Robot, RobotTask, StockItem, TaskStep, User, Warehouse
+ 11 from app.models.enums import OrderStatus, RobotStatus, TaskStatus
+ 12 from app.repositories.tasks import PLANNABLE_ORDERS, TaskRepository
+ 13 from app.services.packing import ItemTooHeavyError, PickLine, first_fit_decreasing, lower_bound
+ 14 from app.services.routing import optimize_route
+ 15 from app.services.scoring import ScoreBreakdown, score_order
+ 16 from app.services.settings import SystemSettings, load_settings
+ 17 
+ 18 AVAILABLE_ROBOT_STATUSES = frozenset({RobotStatus.IDLE, RobotStatus.BUSY})
+ 19 ACTIVE_TASK_STATUSES = (TaskStatus.ASSIGNED, TaskStatus.IN_PROGRESS)
+ 20 DEFAULT_PAYLOAD_G = 200
+ 21 DEFAULT_SPEED_MM_S = 100
+ 22 
+ 23 
+ 24 def utc_now() -> datetime:
+ 25     """Поточний час в UTC."""
+ 26     return datetime.now(timezone.utc)
+ 27 
+ 28 
+ 29 @dataclass
+ 30 class QueueEntry:
+ 31     """Елемент черги: замовлення, оцінка та ознака достатності залишків."""
+ 32 
+ 33     order: Order
+ 34     breakdown: ScoreBreakdown
+ 35     stock_ok: bool
+ 36     missing: dict[int, int] = field(default_factory=dict)
+ 37 
+ 38 
+ 39 @dataclass
+ 40 class PlanResult:
+ 41     """Результат планування замовлення."""
+ 42 
+ 43     order: Order
+ 44     tasks: list[RobotTask]
+ 45     robot: Robot | None
+ 46     lower_bound_trips: int
+ 47     total_distance_mm: float
+ 48     total_duration_s: float
+ 49     baseline_travel_s: float
+ 50     optimized_travel_s: float
+ 51 
+ 52 
+ 53 class PlanningService:
+ 54     """Реалізує бізнес-логіку планувальника складу."""
+ 55 
+ 56     def __init__(self, session: Session, config: SystemSettings | None = None) -> None:
+ 57         self.session = session
+ 58         self.config = config or load_settings(session)
+ 59         self.tasks = TaskRepository(session)
+ 60 
+ 61     # ---------------------------------------------------------------- черга
+ 62     def estimate_execution_s(self, order: Order) -> float:
+ 63         """Груба оцінка тривалості виконання до планування: кількість позицій × середній крок."""
+ 64         return len(order.items) * self.config.avg_step_s
+ 65 
+ 66     def available_stock(self, warehouse_id: int) -> dict[int, int]:
+ 67         """Повертає доступний (незарезервований) залишок кожного товару на складі."""
+ 68         rows = self.session.execute(
+ 69             select(StockItem.product_id, func.sum(StockItem.quantity - StockItem.reserved_quantity))
+ 70             .join(Cell, Cell.id == StockItem.cell_id)
+ 71             .where(Cell.warehouse_id == warehouse_id, Cell.is_active.is_(True))
+ 72             .group_by(StockItem.product_id))
+ 73         return {product_id: int(available) for product_id, available in rows}
+ 74 
+ 75     def queue(self, warehouse_id: int, now: datetime | None = None) -> list[QueueEntry]:
+ 76         """Формує впорядковану чергу незапланованих замовлень складу та оновлює їх оцінки."""
+ 77         now = now or utc_now()
+ 78         orders = list(self.session.scalars(select(Order).where(
+ 79             Order.warehouse_id == warehouse_id, Order.status.in_(PLANNABLE_ORDERS))))
+ 80         stock = self.available_stock(warehouse_id)
+ 81         entries: list[QueueEntry] = []
+ 82         for order in orders:
+ 83             breakdown = score_order(order.priority, order.deadline_at, order.created_at, now,
+ 84                                     self.estimate_execution_s(order), self.config)
+ 85             order.priority_score = breakdown.score
+ 86             missing = {item.product_id: item.quantity - stock.get(item.product_id, 0)
+ 87                        for item in order.items if item.quantity > stock.get(item.product_id, 0)}
+ 88             entries.append(QueueEntry(order, breakdown, not missing, missing))
+ 89         self.session.commit()
+ 90         # Спершу замовлення, які можна виконати; далі за оцінкою S; при рівності – старші.
+ 91         entries.sort(key=lambda e: (not e.stock_ok, -e.breakdown.score, e.order.created_at, e.order.id))
+ 92         return entries
+ 93 
+ 94     # ---------------------------------------------------------------- вибір робота
+ 95     def robot_load_s(self, robot: Robot) -> float:
+ 96         """Сумарна запланована тривалість активних завдань робота."""
+ 97         return float(self.session.scalar(select(func.coalesce(func.sum(RobotTask.planned_duration_s), 0.0))
+ 98                                          .where(RobotTask.robot_id == robot.id,
+ 99                                                 RobotTask.status.in_(ACTIVE_TASK_STATUSES))) or 0.0)
+100 
+101     def select_robot(self, warehouse_id: int, min_payload_g: float) -> Robot | None:
+102         """Обирає доступного робота з найменшим навантаженням (вільні – першими)."""
+103         robots = self.session.scalars(select(Robot).where(
+104             Robot.warehouse_id == warehouse_id, Robot.emergency_stopped.is_(False),
+105             Robot.status.in_(AVAILABLE_ROBOT_STATUSES), Robot.max_payload_g >= min_payload_g))
+106         candidates = [(self.robot_load_s(r), r.status != RobotStatus.IDLE, r.id, r) for r in robots]
+107         return min(candidates, key=lambda c: c[:3])[3] if candidates else None
+108 
+109     # ---------------------------------------------------------------- планування
+110     def plan_order(self, order: Order, author: User, robot: Robot | None = None) -> PlanResult:
+111         """Резервує товар, ділить відбір на рейси (FFD), оптимізує маршрути та призначає робота."""
+112         if order.status not in PLANNABLE_ORDERS:
+113             raise AppError("order_not_plannable", status=order.status.value)
+114         self.tasks.ensure_no_active_task(order)
+115         warehouse = self.session.get(Warehouse, order.warehouse_id)
+116         products = {p.id: p for p in self.session.scalars(
+117             select(Product).where(Product.id.in_([i.product_id for i in order.items])))}
+118         heaviest = max(float(products[i.product_id].unit_weight_g) for i in order.items)
+119 
+120         if robot is None and self.config.auto_assign:
+121             robot = self.select_robot(order.warehouse_id, heaviest)
+122         capacity = robot.max_payload_g if robot else DEFAULT_PAYLOAD_G
+123         speed = robot.max_speed_mm_s if robot else DEFAULT_SPEED_MM_S
+124 
+125         lines = self._allocate_lines(order, products)
+126         try:
+127             trips = first_fit_decreasing(lines, capacity)
+128         except ItemTooHeavyError as error:
+129             self.session.rollback()
+130             raise AppError("item_too_heavy", weight=error.unit_weight_g, capacity=error.capacity_g) from error
+131 
+132         cells = {c.id: c for c in self.session.scalars(
+133             select(Cell).where(Cell.id.in_({cell_id for (_, cell_id) in (l.key for l in lines)})))}
+134         start = (float(warehouse.packing_x_mm), float(warehouse.packing_y_mm))
+135         created: list[RobotTask] = []
+136         baseline_total = optimized_total = 0.0
+137         for number, trip in enumerate(trips, start=1):
+138             # Однакові комірки в рейсі об'єднуються в одну точку маршруту.
+139             per_cell: dict[int, list[tuple[int, int]]] = defaultdict(list)
+140             for (item_id, cell_id), quantity in trip.lines:
+141                 per_cell[cell_id].append((item_id, quantity))
+142             # Базовий порядок (для порівняння) – порядок позицій у замовленні.
+143             cell_ids = sorted(per_cell, key=lambda c: (min(item for item, _ in per_cell[c]), c))
+144             points = [(float(cells[c].x_mm), float(cells[c].y_mm)) for c in cell_ids]
+145             route = optimize_route(start, points, speed)
+146             picks = sum(len(per_cell[c]) for c in cell_ids)
+147             duration = route.travel_time_s + picks * (self.config.pick_time_s
+148                                                       + 2 * self.config.z_travel_mm / speed)
+149             task = RobotTask(warehouse_id=order.warehouse_id, order_id=order.id, priority=order.priority,
+150                              trip_no=number, trip_count=len(trips), payload_g=trip.load_g,
+151                              planned_distance_mm=round(route.length_mm + picks * 2 * self.config.z_travel_mm, 1),
+152                              planned_duration_s=round(duration, 2))
+153             sequence = 1
+154             for index in route.order:
+155                 for item_id, quantity in per_cell[cell_ids[index]]:
+156                     task.steps.append(TaskStep(order_item_id=item_id, cell_id=cell_ids[index],
+157                                                sequence_no=sequence, quantity=quantity))
+158                     sequence += 1
+159             if robot is not None:
+160                 TaskRepository._assign(task, robot, author, manual=False)
+161             self.session.add(task)
+162             created.append(task)
+163             baseline_total += route.baseline_time_s
+164             optimized_total += route.travel_time_s
+165 
+166         order.status = OrderStatus.QUEUED
+167         order.queued_at = utc_now()
+168         order.priority_score = score_order(order.priority, order.deadline_at, order.created_at, order.queued_at,
+169                                            sum(t.planned_duration_s for t in created), self.config).score
+170         self.session.commit()
+171         for task in created:
+172             self.session.refresh(task)
+173         return PlanResult(order=order, tasks=created, robot=robot,
+174                           lower_bound_trips=lower_bound(lines, capacity),
+175                           total_distance_mm=round(sum(t.planned_distance_mm for t in created), 1),
+176                           total_duration_s=round(sum(t.planned_duration_s for t in created), 2),
+177                           baseline_travel_s=round(baseline_total, 3),
+178                           optimized_travel_s=round(optimized_total, 3))
+179 
+180     def _allocate_lines(self, order: Order, products: dict[int, Product]) -> list[PickLine]:
+181         """Резервує залишки для позицій; за нестачі переводить замовлення в «awaiting_stock»."""
+182         lines: list[PickLine] = []
+183         try:
+184             for item in order.items:
+185                 weight = float(products[item.product_id].unit_weight_g)
+186                 for cell_id, quantity in self.tasks._allocate(order.warehouse_id, item.product_id, item.quantity):
+187                     lines.append(PickLine((item.id, cell_id), weight, quantity))
+188         except AppError as error:
+189             if error.code == "insufficient_stock":
+190                 order = self.session.merge(order)
+191                 order.status = OrderStatus.AWAITING_STOCK
+192                 self.session.commit()
+193             raise
+194         return lines
+195 
+196     def plan_next(self, warehouse_id: int, author: User) -> PlanResult | None:
+197         """Планує замовлення з вершини черги, для якого достатньо залишків."""
+198         for entry in self.queue(warehouse_id):
+199             if entry.stock_ok:
+200                 return self.plan_order(entry.order, author)
+201         return None
+
+Лістинг В.5 – Аналітика: KPI та ABC-аналіз
+Файл app/services/analytics.py
+  1 """Аналітика складу: ключові показники ефективності (KPI) та ABC-аналіз із рекомендаціями розміщення."""
+  2 from collections import defaultdict
+  3 from dataclasses import dataclass
+  4 from datetime import datetime, timedelta
+  5 from statistics import mean
+  6 
+  7 from sqlalchemy import func, select
+  8 from sqlalchemy.orm import Session
+  9 
+ 10 from app.models import Cell, Order, OrderItem, Product, Robot, RobotTask, StockItem, TaskExecution, TaskStep, Warehouse
+ 11 from app.models.enums import ExecutionResult, OrderStatus, StepStatus
+ 12 from app.services.planner import utc_now
+ 13 
+ 14 ABC_THRESHOLDS = (0.80, 0.95)
+ 15 
+ 16 
+ 17 @dataclass
+ 18 class RobotUtilization:
+ 19     """Завантаженість робота за період."""
+ 20 
+ 21     robot_id: int
+ 22     name: str
+ 23     busy_s: float
+ 24     utilization: float
+ 25     executions: int
+ 26 
+ 27 
+ 28 @dataclass
+ 29 class KpiReport:
+ 30     """Ключові показники ефективності складу за період."""
+ 31 
+ 32     period_from: datetime
+ 33     period_to: datetime
+ 34     orders_completed: int
+ 35     orders_failed: int
+ 36     throughput_per_hour: float
+ 37     average_cycle_s: float | None
+ 38     on_time_rate: float | None
+ 39     executions_total: int
+ 40     error_rate: float | None
+ 41     picked_units: int
+ 42     picked_mass_g: float
+ 43     route_efficiency: float | None
+ 44     robots: list[RobotUtilization]
+ 45 
+ 46 
+ 47 @dataclass
+ 48 class AbcItem:
+ 49     """Результат ABC-аналізу для товару."""
+ 50 
+ 51     product_id: int
+ 52     sku: str
+ 53     name: str
+ 54     picked_units: int
+ 55     share: float
+ 56     cumulative_share: float
+ 57     abc_class: str
+ 58 
+ 59 
+ 60 @dataclass
+ 61 class SlottingRecommendation:
+ 62     """Рекомендація перенесення товару ближче до пункту пакування."""
+ 63 
+ 64     product_id: int
+ 65     sku: str
+ 66     abc_class: str
+ 67     from_cell: str
+ 68     to_cell: str
+ 69     action: str
+ 70     saving_mm: float
+ 71 
+ 72 
+ 73 def classify(cumulative_share: float, first: bool = False) -> str:
+ 74     """Відносить товар до класу A/B/C за накопиченою часткою (найпопулярніший товар – завжди A)."""
+ 75     if first or cumulative_share <= ABC_THRESHOLDS[0] + 1e-9:
+ 76         return "A"
+ 77     if cumulative_share <= ABC_THRESHOLDS[1] + 1e-9:
+ 78         return "B"
+ 79     return "C"
+ 80 
+ 81 
+ 82 def abc_classes(demand: dict[int, int]) -> list[tuple[int, int, float, float, str]]:
+ 83     """Сортує товари за попитом і обчислює частку, накопичену частку та клас.
+ 84 
+ 85     Товар належить до класу A, якщо накопичена частка з його урахуванням ≤ 80 %,
+ 86     до класу B – ≤ 95 %, інакше – до класу C (правило Парето).
+ 87     """
+ 88     total = sum(demand.values())
+ 89     ranked = sorted(demand.items(), key=lambda pair: (-pair[1], pair[0]))
+ 90     result, cumulative = [], 0.0
+ 91     for position, (product_id, units) in enumerate(ranked):
+ 92         share = units / total if total else 0.0
+ 93         cumulative += share
+ 94         abc_class = classify(cumulative, first=position == 0) if units > 0 else "C"
+ 95         result.append((product_id, units, round(share, 4), round(cumulative, 4), abc_class))
+ 96     return result
+ 97 
+ 98 
+ 99 class AnalyticsService:
+100     """Обчислює KPI та ABC-аналіз за даними архіву виконань."""
+101 
+102     def __init__(self, session: Session) -> None:
+103         self.session = session
+104 
+105     @staticmethod
+106     def period(period_from: datetime | None, period_to: datetime | None) -> tuple[datetime, datetime]:
+107         """Нормалізує період: за замовчуванням – останні 7 діб."""
+108         end = period_to or utc_now()
+109         return period_from or end - timedelta(days=7), end
+110 
+111     def kpi(self, warehouse: Warehouse, period_from: datetime | None, period_to: datetime | None) -> KpiReport:
+112         """Розраховує пропускну здатність, тривалість циклу, частку помилок, завантаженість роботів."""
+113         start, end = self.period(period_from, period_to)
+114         hours = max((end - start).total_seconds() / 3600, 1e-9)
+115         completed = list(self.session.scalars(select(Order).where(
+116             Order.warehouse_id == warehouse.id, Order.status == OrderStatus.PICKED,
+117             Order.completed_at >= start, Order.completed_at < end)))
+118         failed = self.session.scalar(select(func.count(Order.id)).where(
+119             Order.warehouse_id == warehouse.id, Order.status == OrderStatus.FAILED,
+120             Order.updated_at >= start, Order.updated_at < end)) or 0
+121         cycles = [(o.completed_at - o.created_at).total_seconds() for o in completed]
+122         with_deadline = [o for o in completed if o.deadline_at is not None]
+123         on_time = sum(1 for o in with_deadline if o.completed_at <= o.deadline_at)
+124 
+125         executions = list(self.session.scalars(
+126             select(TaskExecution).join(RobotTask, RobotTask.id == TaskExecution.task_id).where(
+127                 RobotTask.warehouse_id == warehouse.id, TaskExecution.finished_at >= start,
+128                 TaskExecution.finished_at < end)))
+129         errors = sum(1 for e in executions if e.result != ExecutionResult.SUCCESS)
+130         planned = [(e.task.planned_distance_mm, e.trajectory.length_mm) for e in executions
+131                    if e.trajectory is not None and e.task.planned_distance_mm]
+132         picked_mass = self.session.scalar(
+133             select(func.coalesce(func.sum(TaskStep.quantity * Product.unit_weight_g), 0))
+134             .join(OrderItem, OrderItem.id == TaskStep.order_item_id)
+135             .join(Product, Product.id == OrderItem.product_id)
+136             .join(RobotTask, RobotTask.id == TaskStep.task_id)
+137             .where(RobotTask.warehouse_id == warehouse.id, TaskStep.status == StepStatus.DONE,
+138                    RobotTask.finished_at >= start, RobotTask.finished_at < end))
+139 
+140         busy: dict[int, list[float]] = defaultdict(list)
+141         for execution in executions:
+142             if execution.robot_id is not None:
+143                 busy[execution.robot_id].append((execution.finished_at - execution.started_at).total_seconds())
+144         period_s = (end - start).total_seconds()
+145         robots = [RobotUtilization(r.id, r.name, round(sum(busy[r.id]), 1),
+146                                    round(min(1.0, sum(busy[r.id]) / period_s), 4), len(busy[r.id]))
+147                   for r in self.session.scalars(select(Robot).where(Robot.warehouse_id == warehouse.id)
+148                                                 .order_by(Robot.id))]
+149         return KpiReport(
+150             period_from=start, period_to=end, orders_completed=len(completed), orders_failed=failed,
+151             throughput_per_hour=round(len(completed) / hours, 3),
+152             average_cycle_s=round(mean(cycles), 1) if cycles else None,
+153             on_time_rate=round(on_time / len(with_deadline), 4) if with_deadline else None,
+154             executions_total=len(executions),
+155             error_rate=round(errors / len(executions), 4) if executions else None,
+156             picked_units=sum(e.picked_units for e in executions),
+157             picked_mass_g=round(float(picked_mass or 0), 1),
+158             route_efficiency=round(sum(p for p, _ in planned) / sum(a for _, a in planned), 4) if planned else None,
+159             robots=robots)
+160 
+161     def demand(self, warehouse_id: int, start: datetime, end: datetime) -> dict[int, int]:
+162         """Кількість відібраних одиниць кожного товару за період (успішні кроки)."""
+163         rows = self.session.execute(
+164             select(OrderItem.product_id, func.sum(TaskStep.quantity))
+165             .join(TaskStep, TaskStep.order_item_id == OrderItem.id)
+166             .join(RobotTask, RobotTask.id == TaskStep.task_id)
+167             .where(RobotTask.warehouse_id == warehouse_id, TaskStep.status == StepStatus.DONE,
+168                    RobotTask.finished_at >= start, RobotTask.finished_at < end)
+169             .group_by(OrderItem.product_id))
+170         demand: dict[int, int] = {product_id: int(units) for product_id, units in rows}
+171         # Товари, що зберігаються на складі, але не мали попиту, також потрапляють до аналізу (клас C).
+172         for product_id in self.session.scalars(select(StockItem.product_id).join(Cell).where(
+173                 Cell.warehouse_id == warehouse_id)):
+174             demand.setdefault(product_id, 0)
+175         return dict(demand)
+176 
+177     def abc(self, warehouse: Warehouse, period_from: datetime | None,
+178             period_to: datetime | None) -> tuple[list[AbcItem], list[SlottingRecommendation]]:
+179         """Виконує ABC-аналіз попиту та формує рекомендації щодо розміщення товарів."""
+180         start, end = self.period(period_from, period_to)
+181         ranked = abc_classes(self.demand(warehouse.id, start, end))
+182         products = {p.id: p for p in self.session.scalars(select(Product))}
+183         items = [AbcItem(pid, products[pid].sku, products[pid].name, units, share, cumulative, cls)
+184                  for pid, units, share, cumulative, cls in ranked]
+185         return items, self.slotting(warehouse, items)
+186 
+187     def slotting(self, warehouse: Warehouse, items: list[AbcItem]) -> list[SlottingRecommendation]:
+188         """Пропонує перемістити товари класу A у найближчі до пункту пакування комірки.
+189 
+190         Відстань – метрика Чебишова від пункту пакування. Для товару класу A, найближча комірка
+191         якого далі за «ідеальну», пропонується вільна ближча комірка або обмін із товаром класу C.
+192         """
+193         def distance(cell: Cell) -> float:
+194             return max(abs(cell.x_mm - warehouse.packing_x_mm), abs(cell.y_mm - warehouse.packing_y_mm))
+195 
+196         cells = sorted(self.session.scalars(select(Cell).where(
+197             Cell.warehouse_id == warehouse.id, Cell.is_active.is_(True))), key=lambda c: (distance(c), c.code))
+198         stock = {s.cell_id: s.product_id for s in self.session.scalars(
+199             select(StockItem).join(Cell).where(Cell.warehouse_id == warehouse.id))}
+200         classes = {item.product_id: item for item in items}
+201         product_cells: dict[int, list[Cell]] = defaultdict(list)
+202         for cell in cells:
+203             if cell.id in stock:
+204                 product_cells[stock[cell.id]].append(cell)
+205         recommendations: list[SlottingRecommendation] = []
+206         used: set[int] = set()
+207         for rank, item in enumerate(i for i in items if i.abc_class == "A"):
+208             own = product_cells.get(item.product_id)
+209             if not own or rank >= len(cells):
+210                 continue
+211             current = own[0]
+212             ideal = cells[rank]
+213             if distance(current) <= distance(ideal) + warehouse.cell_pitch_mm / 2:
+214                 continue
+215             for candidate in cells:
+216                 if distance(candidate) >= distance(current) or candidate.id in used:
+217                     continue
+218                 occupant = stock.get(candidate.id)
+219                 if occupant is None:
+220                     action = "move"
+221                 elif classes.get(occupant) and classes[occupant].abc_class == "C":
+222                     action = "swap"
+223                 else:
+224                     continue
+225                 used.add(candidate.id)
+226                 recommendations.append(SlottingRecommendation(
+227                     item.product_id, item.sku, item.abc_class, current.code, candidate.code, action,
+228                     round(distance(current) - distance(candidate), 1)))
+229                 break
+230         return recommendations
+
+Лістинг В.6 – Пояснення нестачі та збоїв (LLM Claude і правила)
+Файл app/services/explanations.py
+  1 """Пояснення нестачі товару та невдалого комплектування.
+  2 
+  3 Спочатку з БД збираються структуровані факти (кількості, коди помилок, події робота,
+  4 розбіжності). Далі текст формує мовна модель Claude (Anthropic API), якщо її ввімкнено
+  5 та задано ключ; інакше – або в разі будь-якої помилки API – детермінований генератор на правилах.
+  6 Модель отримує лише технічні факти без персональних даних користувачів.
+  7 """
+  8 import json
+  9 import logging
+ 10 import os
+ 11 from collections.abc import Callable
+ 12 from dataclasses import dataclass
+ 13 from typing import Any
+ 14 
+ 15 import anthropic
+ 16 from sqlalchemy import func, select
+ 17 from sqlalchemy.orm import Session
+ 18 
+ 19 from app.models import (Cell, Discrepancy, Order, OrderItem, Product, RobotEvent, StockItem, TaskExecution,
+ 20                         TelemetryRecord)
+ 21 from app.models.enums import DiscrepancyStatus
+ 22 from app.services.settings import SystemSettings
+ 23 
+ 24 logger = logging.getLogger(__name__)
+ 25 
+ 26 SYSTEM_PROMPT = (
+ 27     "You are the diagnostics assistant of DeskPick, a warehouse system where a small desktop "
+ 28     "robot arm (Raspberry Pi, camera, distance sensor, limit switches) picks parts from grid cells. "
+ 29     "You receive JSON facts about a stock shortage or a failed picking execution. Explain to a "
+ 30     "warehouse manager, in 3-5 short sentences, the most likely cause and one or two concrete next "
+ 31     "steps. Use only the given facts; if they are insufficient, say what should be checked. "
+ 32     "Do not use Markdown headings or lists. Answer in the language requested in the facts.")
+ 33 
+ 34 LANGUAGE_NAMES = {"uk": "Ukrainian", "en": "English"}
+ 35 
+ 36 # Підказки для кодів помилок IoT-клієнта (використовуються генератором на правилах).
+ 37 ERROR_HINTS = {
+ 38     "uk": {
+ 39         "grip_failed": "захоплювач не втримав товар – перевірте вакуумну присоску/губки та масу товару",
+ 40         "item_not_found": "камера не виявила товар у комірці – можлива фактична нестача або неправильне розміщення",
+ 41         "weight_mismatch": "маса відібраного не відповідає очікуваній – можливий інший товар або неповна кількість",
+ 42         "zone_intrusion": "датчик відстані зафіксував сторонній об'єкт у робочій зоні – рух зупинено з міркувань безпеки",
+ 43         "emergency_stop": "спрацювала апаратна аварійна зупинка",
+ 44         "limit_switch": "спрацював кінцевий вимикач – можлива втрата калібрування осей",
+ 45         "motion_rejected": "контролер відхилив рух за межі дозволеної зони – перевірте координати комірок і калібрування",
+ 46         "timeout": "перевищено час очікування виконання кроку",
+ 47     },
+ 48     "en": {
+ 49         "grip_failed": "the gripper lost the item – check the suction cup/jaws and the item weight",
+ 50         "item_not_found": "the camera did not detect the item in the cell – a physical shortage or misplacement is likely",
+ 51         "weight_mismatch": "the picked weight differs from the expected one – a wrong item or partial quantity is possible",
+ 52         "zone_intrusion": "the distance sensor detected an object in the work zone – motion was stopped for safety",
+ 53         "emergency_stop": "the hardware emergency stop was triggered",
+ 54         "limit_switch": "a limit switch was triggered – axis calibration may be lost",
+ 55         "motion_rejected": "the controller rejected a move outside the allowed zone – check cell coordinates and calibration",
+ 56         "timeout": "a picking step timed out",
+ 57     },
+ 58 }
+ 59 
+ 60 
+ 61 @dataclass
+ 62 class Explanation:
+ 63     """Текст пояснення та його джерело (llm або rules)."""
+ 64 
+ 65     text: str
+ 66     source: str
+ 67     model: str | None
+ 68     facts: dict[str, Any]
+ 69 
+ 70 
+ 71 # ---------------------------------------------------------------- збирання фактів
+ 72 def shortage_facts(session: Session, order: Order) -> dict[str, Any]:
+ 73     """Факти про нестачу: потрібна кількість, залишок, резерв іншими замовленнями, відкриті розбіжності."""
+ 74     lines = []
+ 75     for item in order.items:
+ 76         product = session.get(Product, item.product_id)
+ 77         on_hand, reserved = session.execute(
+ 78             select(func.coalesce(func.sum(StockItem.quantity), 0), func.coalesce(func.sum(StockItem.reserved_quantity), 0))
+ 79             .join(Cell, Cell.id == StockItem.cell_id)
+ 80             .where(Cell.warehouse_id == order.warehouse_id, Cell.is_active.is_(True),
+ 81                    StockItem.product_id == item.product_id)).one()
+ 82         inactive = session.scalar(select(func.coalesce(func.sum(StockItem.quantity), 0))
+ 83                                   .join(Cell, Cell.id == StockItem.cell_id)
+ 84                                   .where(Cell.warehouse_id == order.warehouse_id, Cell.is_active.is_(False),
+ 85                                          StockItem.product_id == item.product_id))
+ 86         open_discrepancies = session.scalar(
+ 87             select(func.count(Discrepancy.id)).join(OrderItem, OrderItem.id == Discrepancy.order_item_id)
+ 88             .where(OrderItem.product_id == item.product_id, Discrepancy.status == DiscrepancyStatus.OPEN))
+ 89         available = int(on_hand) - int(reserved)
+ 90         lines.append({"sku": product.sku, "name": product.name, "required": item.quantity,
+ 91                       "on_hand": int(on_hand), "reserved_by_other_orders": int(reserved),
+ 92                       "available": available, "missing": max(0, item.quantity - available),
+ 93                       "stock_in_inactive_cells": int(inactive or 0),
+ 94                       "open_discrepancies": int(open_discrepancies or 0)})
+ 95     return {"kind": "shortage", "order_id": order.id, "order_status": order.status.value,
+ 96             "priority": order.priority, "items": lines}
+ 97 
+ 98 
+ 99 def failure_facts(session: Session, execution: TaskExecution) -> dict[str, Any]:
+100     """Факти про невдале виконання: результат, код помилки, кроки, події робота й телеметрія у вікні виконання."""
+101     task = execution.task
+102     window = [RobotEvent.robot_id == execution.robot_id, RobotEvent.created_at >= execution.started_at]
+103     telemetry_window = [TelemetryRecord.robot_id == execution.robot_id,
+104                         TelemetryRecord.recorded_at >= execution.started_at,
+105                         TelemetryRecord.error_code.is_not(None)]
+106     if execution.finished_at is not None:
+107         window.append(RobotEvent.created_at <= execution.finished_at)
+108         telemetry_window.append(TelemetryRecord.recorded_at <= execution.finished_at)
+109     events = [{"type": e.event_type.value, "details": e.details}
+110               for e in session.scalars(select(RobotEvent).where(*window).order_by(RobotEvent.id).limit(20))]
+111     telemetry_errors = sorted({t.error_code for t in session.scalars(select(TelemetryRecord).where(*telemetry_window))})
+112     discrepancies = [{"kind": d.kind.value, "expected": d.expected_quantity, "actual": d.actual_quantity}
+113                      for d in session.scalars(select(Discrepancy).join(OrderItem)
+114                                               .where(OrderItem.order_id == task.order_id))]
+115     planned_units = sum(step.quantity for step in task.steps)
+116     return {"kind": "failure", "execution_id": execution.id, "task_id": task.id,
+117             "result": execution.result.value if execution.result else None,
+118             "error_code": execution.error_code, "device_details": execution.details,
+119             "planned_units": planned_units, "picked_units": execution.picked_units,
+120             "steps": len(task.steps), "trip": f"{task.trip_no}/{task.trip_count}",
+121             "robot_events": events, "telemetry_error_codes": telemetry_errors,
+122             "discrepancies": discrepancies}
+123 
+124 
+125 # ---------------------------------------------------------------- генератор на правилах
+126 def rule_based_text(facts: dict[str, Any], locale: str) -> str:
+127     """Формує пояснення за фіксованими правилами (резервний варіант без LLM)."""
+128     uk = locale == "uk"
+129     if facts["kind"] == "shortage":
+130         parts = []
+131         for line in facts["items"]:
+132             if line["missing"] <= 0:
+133                 continue
+134             if uk:
+135                 text = (f"{line['sku']}: потрібно {line['required']}, доступно {line['available']} "
+136                         f"(на складі {line['on_hand']}, зарезервовано іншими замовленнями "
+137                         f"{line['reserved_by_other_orders']}), бракує {line['missing']}.")
+138                 if line["stock_in_inactive_cells"]:
+139                     text += f" {line['stock_in_inactive_cells']} шт. лежать у вимкнених комірках – активуйте їх."
+140                 if line["open_discrepancies"]:
+141                     text += " Є відкриті розбіжності за цим товаром – залишок може бути завищеним."
+142             else:
+143                 text = (f"{line['sku']}: required {line['required']}, available {line['available']} "
+144                         f"(on hand {line['on_hand']}, reserved by other orders "
+145                         f"{line['reserved_by_other_orders']}), missing {line['missing']}.")
+146                 if line["stock_in_inactive_cells"]:
+147                     text += f" {line['stock_in_inactive_cells']} pcs are in disabled cells – enable them."
+148                 if line["open_discrepancies"]:
+149                     text += " There are open discrepancies for this item – recorded stock may be too high."
+150             parts.append(text)
+151         if not parts:
+152             return ("Нестачі немає: усіх товарів достатньо для комплектування." if uk
+153                     else "No shortage: all items are available for picking.")
+154         tail = (" Поповніть комірки або зменште кількість у замовленні." if uk
+155                 else " Replenish the cells or reduce the ordered quantity.")
+156         return " ".join(parts) + tail
+157 
+158     hints = ERROR_HINTS["uk" if uk else "en"]
+159     codes = [facts.get("error_code"), *(e["type"] for e in facts["robot_events"]), *facts["telemetry_error_codes"]]
+160     reasons = list(dict.fromkeys(hints[c] for c in codes if c in hints))
+161     summary = (f"Виконання {facts['execution_id']} завершилося з результатом «{facts['result']}»: "
+162                f"відібрано {facts['picked_units']} з {facts['planned_units']} од."
+163                if uk else
+164                f"Execution {facts['execution_id']} finished with result '{facts['result']}': "
+165                f"picked {facts['picked_units']} of {facts['planned_units']} units.")
+166     if reasons:
+167         summary += (" Імовірна причина: " if uk else " Likely cause: ") + "; ".join(reasons) + "."
+168     else:
+169         summary += (" Код помилки не розпізнано – перегляньте траєкторію та фото розбіжностей."
+170                     if uk else " The error code is not recognised – review the trajectory and discrepancy photos.")
+171     if facts["discrepancies"]:
+172         summary += (f" Оператор зафіксував розбіжностей: {len(facts['discrepancies'])}."
+173                     if uk else f" The operator reported {len(facts['discrepancies'])} discrepancies.")
+174     return summary
+175 
+176 
+177 # ---------------------------------------------------------------- LLM
+178 def llm_available(config: SystemSettings) -> bool:
+179     """LLM використовується, якщо її ввімкнено в налаштуваннях і задано облікові дані API."""
+180     return config.llm_enabled and bool(os.getenv("ANTHROPIC_API_KEY") or os.getenv("ANTHROPIC_AUTH_TOKEN"))
+181 
+182 
+183 class Explainer:
+184     """Формує пояснення за допомогою Claude з резервним генератором на правилах."""
+185 
+186     def __init__(self, config: SystemSettings,
+187                  client_factory: Callable[[], Any] | None = None, force_llm: bool = False) -> None:
+188         self.config = config
+189         self.client_factory = client_factory or (lambda: anthropic.Anthropic(timeout=30.0, max_retries=1))
+190         self.use_llm = force_llm or llm_available(config)
+191 
+192     def explain(self, facts: dict[str, Any], locale: str) -> Explanation:
+193         """Повертає пояснення; будь-яка помилка LLM призводить до резервного тексту."""
+194         if self.use_llm:
+195             try:
+196                 text = self._ask_claude(facts, locale)
+197                 if text:
+198                     return Explanation(text, "llm", self.config.llm_model, facts)
+199             except anthropic.APIConnectionError as error:
+200                 logger.warning("LLM недоступна (з'єднання): %s", error)
+201             except anthropic.RateLimitError as error:
+202                 logger.warning("LLM: перевищено ліміт запитів: %s", error)
+203             except anthropic.APIStatusError as error:
+204                 logger.warning("LLM повернула помилку %s: %s", error.status_code, error.message)
+205         return Explanation(rule_based_text(facts, locale), "rules", None, facts)
+206 
+207     def _ask_claude(self, facts: dict[str, Any], locale: str) -> str | None:
+208         """Надсилає факти моделі Claude і повертає текст відповіді (None – якщо відмова чи обрив)."""
+209         client = self.client_factory()
+210         payload = {**facts, "answer_language": LANGUAGE_NAMES.get(locale, "English")}
+211         response = client.beta.messages.create(
+212             model=self.config.llm_model,
+213             max_tokens=4000,
+214             system=SYSTEM_PROMPT,
+215             thinking={"type": "adaptive"},
+216             output_config={"effort": "low"},
+217             betas=["server-side-fallback-2026-07-01"],
+218             fallbacks="default",
+219             messages=[{"role": "user", "content": json.dumps(payload, ensure_ascii=False, default=str)}],
+220         )
+221         if response.stop_reason not in ("end_turn", "max_tokens"):
+222             logger.info("LLM: stop_reason=%s, використовується резервний текст", response.stop_reason)
+223             return None
+224         text = "".join(block.text for block in response.content if block.type == "text").strip()
+225         return text or None
+
+Лістинг В.7 – Резервне копіювання та відновлення
+Файл app/services/backup.py
+  1 """Резервне копіювання та відновлення бази даних у форматі стиснутого JSON.
+  2 
+  3 Копія містить усі таблиці в порядку залежностей зовнішніх ключів, тому відновлення
+  4 виконується простим послідовним вставлянням. Цілісність файлу перевіряється SHA-256.
+  5 """
+  6 import gzip
+  7 import hashlib
+  8 import json
+  9 import re
+ 10 from dataclasses import dataclass
+ 11 from datetime import date, datetime, timezone
+ 12 from decimal import Decimal
+ 13 from pathlib import Path
+ 14 from typing import Any
+ 15 
+ 16 from sqlalchemy import Date, DateTime, Table, insert, select, text
+ 17 from sqlalchemy.orm import Session
+ 18 
+ 19 from app.core.config import settings
+ 20 from app.core.database import Base
+ 21 from app.core.errors import AppError, NotFoundError
+ 22 
+ 23 BACKUP_FORMAT = "deskpick-backup"
+ 24 BACKUP_VERSION = 1
+ 25 NAME_PATTERN = re.compile(r"^deskpick-\d{8}T\d{6}Z(-[a-z0-9-]{1,30})?\.json\.gz$")
+ 26 
+ 27 
+ 28 @dataclass
+ 29 class BackupInfo:
+ 30     """Відомості про файл резервної копії."""
+ 31 
+ 32     name: str
+ 33     size_bytes: int
+ 34     created_at: datetime
+ 35     sha256: str
+ 36 
+ 37 
+ 38 def _json_default(value: Any) -> Any:
+ 39     """Серіалізує типи, які не підтримує стандартний json."""
+ 40     if isinstance(value, (datetime, date)):
+ 41         return value.isoformat()
+ 42     if isinstance(value, Decimal):
+ 43         return str(value)
+ 44     raise TypeError(f"unsupported type {type(value).__name__}")
+ 45 
+ 46 
+ 47 def _restore_value(table: Table, column: str, value: Any) -> Any:
+ 48     """Повертає значенню тип колонки (дати з ISO 8601)."""
+ 49     if value is None:
+ 50         return None
+ 51     column_type = table.c[column].type
+ 52     if isinstance(column_type, DateTime) and isinstance(value, str):
+ 53         return datetime.fromisoformat(value)
+ 54     if isinstance(column_type, Date) and isinstance(value, str):
+ 55         return date.fromisoformat(value)
+ 56     return value
+ 57 
+ 58 
+ 59 class BackupService:
+ 60     """Створення, перелік, перевірка та відновлення резервних копій."""
+ 61 
+ 62     def __init__(self, session: Session, directory: str | None = None) -> None:
+ 63         self.session = session
+ 64         self.directory = Path(directory or settings.backup_dir)
+ 65         self.directory.mkdir(parents=True, exist_ok=True)
+ 66 
+ 67     # ---------------------------------------------------------------- створення
+ 68     def dump(self) -> dict[str, Any]:
+ 69         """Зчитує всі таблиці в словник {таблиця: [рядки]}."""
+ 70         tables: dict[str, list[dict[str, Any]]] = {}
+ 71         for table in Base.metadata.sorted_tables:
+ 72             key = [c for c in table.primary_key.columns]
+ 73             rows = self.session.execute(select(table).order_by(*key)).mappings()
+ 74             tables[table.name] = [dict(row) for row in rows]
+ 75         revision = self.session.execute(text(
+ 76             "SELECT version_num FROM alembic_version")).scalar() if self._has_alembic() else None
+ 77         return {"format": BACKUP_FORMAT, "version": BACKUP_VERSION,
+ 78                 "created_at": datetime.now(timezone.utc).isoformat(), "schema_revision": revision,
+ 79                 "tables": tables}
+ 80 
+ 81     def _has_alembic(self) -> bool:
+ 82         """Перевіряє наявність таблиці версій Alembic."""
+ 83         return bool(self.session.execute(text("SELECT to_regclass('alembic_version')")).scalar())
+ 84 
+ 85     def create(self, label: str | None = None) -> BackupInfo:
+ 86         """Створює файл резервної копії та видаляє найстаріші понад ліміт."""
+ 87         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+ 88         suffix = f"-{label}" if label else ""
+ 89         path = self.directory / f"deskpick-{stamp}{suffix}.json.gz"
+ 90         counter = 1
+ 91         while path.exists():
+ 92             counter += 1
+ 93             path = self.directory / f"deskpick-{stamp}{suffix}-{counter}.json.gz"
+ 94         payload = json.dumps(self.dump(), ensure_ascii=False, default=_json_default).encode("utf-8")
+ 95         path.write_bytes(gzip.compress(payload))
+ 96         return self.info(path.name)
+ 97 
+ 98     def rotate(self, keep: int) -> list[str]:
+ 99         """Залишає keep найновіших копій; повертає імена видалених файлів."""
+100         removed = []
+101         for info in self.list()[keep:]:
+102             (self.directory / info.name).unlink(missing_ok=True)
+103             removed.append(info.name)
+104         return removed
+105 
+106     # ---------------------------------------------------------------- читання
+107     def path(self, name: str) -> Path:
+108         """Повертає шлях до копії, перевіряючи ім'я (захист від обходу каталогів)."""
+109         if not NAME_PATTERN.match(name):
+110             raise AppError("invalid_backup", reason="name")
+111         path = self.directory / name
+112         if not path.is_file():
+113             raise NotFoundError("Backup", name)
+114         return path
+115 
+116     def info(self, name: str) -> BackupInfo:
+117         """Розмір, час створення та контрольна сума копії."""
+118         path = self.path(name)
+119         data = path.read_bytes()
+120         created = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
+121         return BackupInfo(name, len(data), created, hashlib.sha256(data).hexdigest())
+122 
+123     def list(self) -> list[BackupInfo]:
+124         """Перелік копій (найновіші першими)."""
+125         names = sorted((p.name for p in self.directory.glob("deskpick-*.json.gz")
+126                         if NAME_PATTERN.match(p.name)), reverse=True)
+127         return [self.info(name) for name in names]
+128 
+129     def load(self, raw: bytes) -> dict[str, Any]:
+130         """Розпаковує та перевіряє структуру резервної копії."""
+131         try:
+132             data = json.loads(gzip.decompress(raw) if raw[:2] == b"\x1f\x8b" else raw)
+133         except (OSError, EOFError, ValueError) as error:
+134             raise AppError("invalid_backup", reason="format") from error
+135         if not isinstance(data, dict) or data.get("format") != BACKUP_FORMAT:
+136             raise AppError("invalid_backup", reason="signature")
+137         if data.get("version") != BACKUP_VERSION:
+138             raise AppError("invalid_backup", reason="version")
+139         known = {t.name for t in Base.metadata.sorted_tables}
+140         if not isinstance(data.get("tables"), dict) or set(data["tables"]) - known:
+141             raise AppError("invalid_backup", reason="tables")
+142         return data
+143 
+144     # ---------------------------------------------------------------- відновлення
+145     def restore(self, data: dict[str, Any]) -> dict[str, int]:
+146         """Повністю замінює дані БД вмістом копії в одній транзакції; повертає кількість рядків."""
+147         tables = Base.metadata.sorted_tables
+148         counts: dict[str, int] = {}
+149         try:
+150             names = ", ".join(f'"{t.name}"' for t in tables)
+151             self.session.execute(text(f"TRUNCATE {names} RESTART IDENTITY CASCADE"))
+152             for table in tables:
+153                 rows = [{column: _restore_value(table, column, value) for column, value in row.items()
+154                          if column in table.c}
+155                         for row in data["tables"].get(table.name, [])]
+156                 if rows:
+157                     self.session.execute(insert(table), rows)
+158                 counts[table.name] = len(rows)
+159                 self._reset_sequence(table)
+160             self.session.commit()
+161         except Exception:
+162             # Будь-яка помилка – відкат усієї транзакції: дані залишаються в стані до відновлення.
+163             self.session.rollback()
+164             raise
+165         return counts
+166 
+167     def _reset_sequence(self, table: Table) -> None:
+168         """Синхронізує послідовність ідентифікаторів із максимальним значенням id."""
+169         if "id" not in table.c or not table.c.id.autoincrement:
+170             return
+171         self.session.execute(text(
+172             f"SELECT setval(pg_get_serial_sequence('{table.name}', 'id'), "
+173             f"COALESCE((SELECT MAX(id) FROM \"{table.name}\"), 1), "
+174             f"(SELECT MAX(id) FROM \"{table.name}\") IS NOT NULL)"))
+
+Лістинг В.8 – Сертифікати, захист персональних даних, налаштування
+Файл app/services/certificates.py
+ 1 """Керування сертифікатами X.509: розбір PEM, контроль строку дії."""
+ 2 import hashlib
+ 3 from dataclasses import dataclass
+ 4 from datetime import datetime, timezone
+ 5 
+ 6 from cryptography import x509
+ 7 from cryptography.hazmat.primitives import serialization
+ 8 from cryptography.hazmat.primitives.asymmetric import ec, rsa
+ 9 
+10 from app.core.errors import AppError
+11 
+12 
+13 @dataclass
+14 class ParsedCertificate:
+15     """Атрибути сертифіката, що зберігаються в БД."""
+16 
+17     subject: str
+18     issuer: str
+19     serial_number: str
+20     fingerprint_sha256: str
+21     key_algorithm: str
+22     key_size: int | None
+23     subject_alt_names: list[str]
+24     not_before: datetime
+25     not_after: datetime
+26     pem: str
+27 
+28 
+29 def parse_pem(raw: bytes) -> ParsedCertificate:
+30     """Розбирає PEM-сертифікат. Файли із закритим ключем відхиляються."""
+31     if b"PRIVATE KEY" in raw:
+32         raise AppError("private_key_rejected")
+33     try:
+34         certificate = x509.load_pem_x509_certificate(raw)
+35     except ValueError as error:
+36         raise AppError("invalid_certificate") from error
+37     public_key = certificate.public_key()
+38     if isinstance(public_key, rsa.RSAPublicKey):
+39         algorithm, size = "RSA", public_key.key_size
+40     elif isinstance(public_key, ec.EllipticCurvePublicKey):
+41         algorithm, size = f"EC {public_key.curve.name}", public_key.curve.key_size
+42     else:
+43         algorithm, size = type(public_key).__name__.replace("PublicKey", ""), None
+44     try:
+45         names = certificate.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+46         alt_names = [str(v) for v in names.get_values_for_type(x509.DNSName)] + \
+47                     [str(v) for v in names.get_values_for_type(x509.IPAddress)]
+48     except x509.ExtensionNotFound:
+49         alt_names = []
+50     der = certificate.public_bytes(serialization.Encoding.DER)
+51     return ParsedCertificate(
+52         subject=certificate.subject.rfc4514_string(), issuer=certificate.issuer.rfc4514_string(),
+53         serial_number=format(certificate.serial_number, "x"),
+54         fingerprint_sha256=hashlib.sha256(der).hexdigest(), key_algorithm=algorithm, key_size=size,
+55         subject_alt_names=alt_names, not_before=certificate.not_valid_before_utc,
+56         not_after=certificate.not_valid_after_utc,
+57         pem=certificate.public_bytes(serialization.Encoding.PEM).decode("ascii"))
+58 
+59 
+60 def certificate_status(not_before: datetime, not_after: datetime, warning_days: int,
+61                        now: datetime | None = None) -> tuple[str, int]:
+62     """Повертає статус (not_yet_valid / valid / expiring / expired) і кількість днів до завершення."""
+63     now = now or datetime.now(timezone.utc)
+64     days_left = (not_after - now).days
+65     if now < not_before:
+66         return "not_yet_valid", days_left
+67     if now >= not_after:
+68         return "expired", days_left
+69     if days_left <= warning_days:
+70         return "expiring", days_left
+71     return "valid", days_left
+Файл app/services/privacy.py
+ 1 """Захист персональних даних (GDPR): експорт даних суб'єкта, анонімізація, строки зберігання."""
+ 2 from datetime import datetime, timedelta, timezone
+ 3 from typing import Any
+ 4 
+ 5 from sqlalchemy import delete, select
+ 6 from sqlalchemy.orm import Session
+ 7 
+ 8 from app.models import AuditLogEntry, Discrepancy, OrderItem, ScanRecord, TelemetryRecord, User
+ 9 from app.services.data_exchange import _plain
+10 
+11 
+12 def personal_data(session: Session, user: User) -> dict[str, Any]:
+13     """Збирає всі персональні дані користувача (право на доступ і перенесення, ст. 15, 20 GDPR)."""
+14     def rows(objects, fields):
+15         return [{f: _plain(getattr(o, f)) for f in fields} for o in objects]
+16 
+17     return {
+18         "profile": {f: _plain(getattr(user, f)) for f in
+19                     ("id", "email", "full_name", "role", "locale", "time_zone", "unit_system", "is_active",
+20                      "created_at", "updated_at")},
+21         "audit_log": rows(session.scalars(select(AuditLogEntry).where(AuditLogEntry.user_id == user.id)
+22                                           .order_by(AuditLogEntry.id)),
+23                           ("id", "action", "entity", "entity_id", "created_at")),
+24         "confirmations": rows(session.scalars(select(OrderItem).where(OrderItem.confirmed_by_id == user.id)),
+25                               ("id", "order_id", "confirmed_quantity", "confirmed_at")),
+26         "scans": rows(session.scalars(select(ScanRecord).where(ScanRecord.user_id == user.id)),
+27                       ("id", "scanned_code", "matched", "created_at")),
+28         "discrepancies": rows(session.scalars(select(Discrepancy).where(Discrepancy.reported_by_id == user.id)),
+29                               ("id", "order_item_id", "kind", "comment", "created_at")),
+30         "exported_at": datetime.now(timezone.utc).isoformat(),
+31     }
+32 
+33 
+34 def anonymize_user(session: Session, user: User) -> User:
+35     """Анонімізує обліковий запис (право на забуття, ст. 17): ПІБ і e-mail замінюються, вхід блокується.
+36 
+37     Записи операцій зберігаються для цілісності обліку, але більше не ідентифікують особу.
+38     """
+39     user.email = f"deleted-user-{user.id}@anonymized.example.com"
+40     user.full_name = "Anonymized user"
+41     user.password_hash = "!"
+42     user.is_active = False
+43     session.query(Discrepancy).filter(Discrepancy.reported_by_id == user.id).update({"comment": None})
+44     session.commit()
+45     session.refresh(user)
+46     return user
+47 
+48 
+49 def purge_telemetry(session: Session, retention_days: int) -> int:
+50     """Видаляє телеметрію, старшу за строк зберігання (принцип мінімізації даних)."""
+51     threshold = datetime.now(timezone.utc) - timedelta(days=retention_days)
+52     result = session.execute(delete(TelemetryRecord).where(TelemetryRecord.recorded_at < threshold))
+53     session.commit()
+54     return result.rowcount or 0
+Файл app/services/settings.py
+ 1 """Системні налаштування: значення за замовчуванням, перевірка та збереження в БД."""
+ 2 from pydantic import BaseModel, ConfigDict, Field, model_validator
+ 3 from sqlalchemy.orm import Session
+ 4 
+ 5 from app.models import SystemSetting
+ 6 
+ 7 SETTINGS_KEY = "system"
+ 8 
+ 9 
+10 class SystemSettings(BaseModel):
+11     """Параметри бізнес-логіки, які адміністратор змінює без перезапуску сервера."""
+12 
+13     model_config = ConfigDict(extra="forbid")
+14 
+15     # Вагові коефіцієнти оцінки пріоритету S = w1·P + w2·U + w3·A (сума дорівнює 1).
+16     queue_weight_priority: float = Field(0.5, ge=0, le=1)
+17     queue_weight_urgency: float = Field(0.35, ge=0, le=1)
+18     queue_weight_age: float = Field(0.15, ge=0, le=1)
+19     urgency_tau_s: float = Field(1800, gt=0, description="Масштаб запасу часу τ, с")
+20     max_wait_s: float = Field(3600, gt=0, description="Час очікування, після якого A = 1, с")
+21     avg_step_s: float = Field(12, gt=0, description="Оцінка тривалості одного кроку відбору, с")
+22     pick_time_s: float = Field(4, ge=0, description="Час захоплення й опускання товару, с")
+23     z_travel_mm: float = Field(60, ge=0, description="Хід маніпулятора по осі Z на один відбір, мм")
+24     auto_assign: bool = True
+25     llm_enabled: bool = True
+26     llm_model: str = Field("claude-opus-5-6", max_length=60)
+27     telemetry_retention_days: int = Field(30, ge=1, le=3650)
+28     backup_keep: int = Field(10, ge=1, le=100)
+29     cert_warning_days: int = Field(30, ge=1, le=365)
+30 
+31     @model_validator(mode="after")
+32     def _weights_sum_to_one(self) -> "SystemSettings":
+33         total = self.queue_weight_priority + self.queue_weight_urgency + self.queue_weight_age
+34         if abs(total - 1.0) > 1e-6:
+35             raise ValueError(f"queue weights must sum to 1, got {total:.3f}")
+36         return self
+37 
+38 
+39 def load_settings(session: Session) -> SystemSettings:
+40     """Повертає налаштування: збережені значення поверх значень за замовчуванням."""
+41     record = session.get(SystemSetting, SETTINGS_KEY)
+42     stored = record.value if record is not None else {}
+43     known = {key: value for key, value in stored.items() if key in SystemSettings.model_fields}
+44     return SystemSettings(**{**SystemSettings().model_dump(), **known})
+45 
+46 
+47 def save_settings(session: Session, new_settings: SystemSettings) -> SystemSettings:
+48     """Зберігає налаштування в таблиці system_settings."""
+49     record = session.get(SystemSetting, SETTINGS_KEY)
+50     if record is None:
+51         session.add(SystemSetting(key=SETTINGS_KEY, value=new_settings.model_dump()))
+52     else:
+53         record.value = new_settings.model_dump()
+54     session.commit()
+55     return new_settings
+
+Лістинг В.9 – Маршрути адміністрування
+Файл app/api/v1/admin.py
+  1 """Маршрути адміністрування: налаштування, резервні копії, експорт/імпорт, сертифікати, аудит, GDPR."""
+  2 import json
+  3 from datetime import datetime, timezone
+  4 from typing import Annotated, Literal
+  5 
+  6 from fastapi import APIRouter, File, Form, Query, Response, UploadFile, status
+  7 from fastapi.responses import FileResponse
+  8 from pydantic import ValidationError
+  9 from sqlalchemy import func, select, text
+ 10 
+ 11 from app.api.deps import AdminUser, CurrentUser, DbSession, PageParams
+ 12 from app.core.errors import AppError, ConflictError, NotFoundError
+ 13 from app.core.database import Base
+ 14 from app.models import AuditLogEntry, Certificate, User
+ 15 from app.repositories.audit import write_audit
+ 16 from app.schemas.admin import (AuditEntryRead, BackupCreate, BackupRead, CertificatePurpose, CertificateRead,
+ 17                                ImportResult, PurgeResult, RestoreResult, SystemStatus)
+ 18 from app.schemas.common import Page
+ 19 from app.schemas.user import UserRead
+ 20 from app.services.backup import BackupService
+ 21 from app.services.certificates import certificate_status, parse_pem
+ 22 from app.services.data_exchange import (EXPORT_ENTITIES, export_rows, import_products, parse_records, to_csv,
+ 23                                         to_json)
+ 24 from app.services.explanations import llm_available
+ 25 from app.services.privacy import anonymize_user, personal_data, purge_telemetry
+ 26 from app.services.settings import SystemSettings, load_settings, save_settings
+ 27 
+ 28 APP_VERSION = "0.3.0"
+ 29 MAX_IMPORT_BYTES = 2 * 1024 * 1024
+ 30 
+ 31 router = APIRouter(prefix="/admin", tags=["Administration"])
+ 32 privacy_router = APIRouter(tags=["Privacy (GDPR)"])
+ 33 
+ 34 
+ 35 async def _read_upload(file: UploadFile, limit: int = MAX_IMPORT_BYTES) -> bytes:
+ 36     """Зчитує завантажений файл з обмеженням розміру."""
+ 37     raw = await file.read(limit + 1)
+ 38     if not raw:
+ 39         raise AppError("file_missing")
+ 40     if len(raw) > limit:
+ 41         raise AppError("invalid_import_file", reason=f"file is larger than {limit // 1024} KB")
+ 42     return raw
+ 43 
+ 44 
+ 45 # ---------------------------------------------------------------- налаштування
+ 46 @router.get("/settings", response_model=SystemSettings, summary="Системні налаштування")
+ 47 def get_settings(user: AdminUser, db: DbSession) -> SystemSettings:
+ 48     """Повертає поточні параметри бізнес-логіки (ваги черги, час кроку, LLM, строки зберігання)."""
+ 49     return load_settings(db)
+ 50 
+ 51 
+ 52 @router.put("/settings", response_model=SystemSettings, summary="Зміна налаштувань")
+ 53 def put_settings(data: SystemSettings, user: AdminUser, db: DbSession) -> SystemSettings:
+ 54     """Зберігає налаштування; сума вагових коефіцієнтів черги повинна дорівнювати 1."""
+ 55     previous = load_settings(db).model_dump()
+ 56     saved = save_settings(db, data)
+ 57     changed = {k: [previous[k], v] for k, v in saved.model_dump().items() if previous[k] != v}
+ 58     write_audit(db, user, "update", "settings", None, changed)
+ 59     return saved
+ 60 
+ 61 
+ 62 @router.get("/settings/export", summary="Експорт налаштувань (JSON)")
+ 63 def export_settings(user: AdminUser, db: DbSession) -> Response:
+ 64     """Повертає налаштування як файл JSON для перенесення на інший сервер."""
+ 65     body = json.dumps({"format": "deskpick-settings", "version": 1,
+ 66                        "settings": load_settings(db).model_dump()}, ensure_ascii=False, indent=2)
+ 67     return Response(body.encode("utf-8"), media_type="application/json",
+ 68                     headers={"Content-Disposition": 'attachment; filename="deskpick-settings.json"'})
+ 69 
+ 70 
+ 71 @router.post("/settings/import", response_model=SystemSettings, summary="Імпорт налаштувань (JSON)")
+ 72 async def import_settings(user: AdminUser, db: DbSession, file: Annotated[UploadFile, File()]) -> SystemSettings:
+ 73     """Перевіряє та застосовує налаштування з файлу, створеного експортом."""
+ 74     raw = await _read_upload(file)
+ 75     try:
+ 76         payload = json.loads(raw.decode("utf-8-sig"))
+ 77         new_settings = SystemSettings(**payload.get("settings", payload))
+ 78     except (UnicodeDecodeError, json.JSONDecodeError, AttributeError, TypeError, ValidationError) as error:
+ 79         raise AppError("invalid_import_file", reason=str(error).splitlines()[0]) from error
+ 80     saved = save_settings(db, new_settings)
+ 81     write_audit(db, user, "import", "settings", None, {"file": file.filename})
+ 82     return saved
+ 83 
+ 84 
+ 85 # ---------------------------------------------------------------- резервні копії
+ 86 @router.post("/backups", response_model=BackupRead, status_code=status.HTTP_201_CREATED,
+ 87              summary="Створення резервної копії")
+ 88 def create_backup(data: BackupCreate, user: AdminUser, db: DbSession) -> BackupRead:
+ 89     """Зберігає всі таблиці у стиснутий JSON і видаляє найстаріші копії понад ліміт."""
+ 90     service = BackupService(db)
+ 91     info = service.create(data.label)
+ 92     service.rotate(load_settings(db).backup_keep)
+ 93     write_audit(db, user, "backup", "database", None, {"name": info.name, "sha256": info.sha256})
+ 94     return BackupRead(**info.__dict__)
+ 95 
+ 96 
+ 97 @router.get("/backups", response_model=list[BackupRead], summary="Перелік резервних копій")
+ 98 def list_backups(user: AdminUser, db: DbSession) -> list[BackupRead]:
+ 99     """Повертає копії (найновіші першими) з розміром і контрольною сумою SHA-256."""
+100     return [BackupRead(**i.__dict__) for i in BackupService(db).list()]
+101 
+102 
+103 @router.get("/backups/{name}", summary="Завантаження резервної копії")
+104 def download_backup(name: str, user: AdminUser, db: DbSession) -> FileResponse:
+105     """Віддає файл копії для зберігання поза сервером."""
+106     path = BackupService(db).path(name)
+107     write_audit(db, user, "download", "backup", None, {"name": name})
+108     return FileResponse(path, media_type="application/gzip", filename=name)
+109 
+110 
+111 @router.delete("/backups/{name}", status_code=status.HTTP_204_NO_CONTENT, summary="Видалення копії")
+112 def delete_backup(name: str, user: AdminUser, db: DbSession) -> None:
+113     """Видаляє файл резервної копії."""
+114     BackupService(db).path(name).unlink()
+115     write_audit(db, user, "delete", "backup", None, {"name": name})
+116 
+117 
+118 def _restore(db, user: User, raw: bytes, source: str) -> RestoreResult:
+119     """Спільна логіка відновлення: перевірка, страхувальна копія, заміна даних."""
+120     service = BackupService(db)
+121     data = service.load(raw)
+122     safety = service.create("pre-restore")
+123     rows = service.restore(data)
+124     actor = db.get(User, user.id)
+125     write_audit(db, actor, "restore", "database", None, {"source": source, "safety_backup": safety.name})
+126     return RestoreResult(restored_from=source, safety_backup=safety.name, rows=rows)
+127 
+128 
+129 @router.post("/backups/{name}/restore", response_model=RestoreResult, summary="Відновлення з копії")
+130 def restore_backup(name: str, user: AdminUser, db: DbSession,
+131                    confirm: Annotated[bool, Query(description="Підтвердження заміни всіх даних")] = False
+132                    ) -> RestoreResult:
+133     """Замінює всі дані вмістом копії. Перед цим автоматично створюється страхувальна копія."""
+134     if not confirm:
+135         raise AppError("restore_not_confirmed")
+136     return _restore(db, user, BackupService(db).path(name).read_bytes(), name)
+137 
+138 
+139 @router.post("/backups/upload-restore", response_model=RestoreResult, summary="Відновлення з файлу")
+140 async def upload_restore(user: AdminUser, db: DbSession, file: Annotated[UploadFile, File()],
+141                          confirm: Annotated[bool, Form()] = False) -> RestoreResult:
+142     """Відновлює дані з файлу копії, завантаженого з комп'ютера адміністратора."""
+143     if not confirm:
+144         raise AppError("restore_not_confirmed")
+145     raw = await _read_upload(file, limit=100 * 1024 * 1024)
+146     return _restore(db, user, raw, file.filename or "upload")
+147 
+148 
+149 # ---------------------------------------------------------------- експорт / імпорт даних
+150 @router.get("/export/{entity}", summary="Експорт даних (JSON/CSV)")
+151 def export_data(entity: str, user: AdminUser, db: DbSession,
+152                 fmt: Annotated[Literal["json", "csv"], Query(alias="format")] = "json",
+153                 delimiter: Annotated[Literal[",", ";"], Query()] = ",") -> Response:
+154     """Вивантажує сутність (products, stock, cells, orders, executions, audit) у JSON або CSV (UTF-8)."""
+155     columns, rows = export_rows(db, entity)
+156     stamp = datetime.now(timezone.utc).strftime("%Y%m%d")
+157     if fmt == "csv":
+158         body, media = to_csv(columns, rows, delimiter), "text/csv; charset=utf-8"
+159     else:
+160         body, media = to_json(entity, rows), "application/json"
+161     write_audit(db, user, "export", entity, None, {"format": fmt, "rows": len(rows)})
+162     return Response(body, media_type=media,
+163                     headers={"Content-Disposition": f'attachment; filename="deskpick-{entity}-{stamp}.{fmt}"'})
+164 
+165 
+166 @router.get("/export", summary="Перелік сутностей для експорту")
+167 def export_entities(user: AdminUser) -> dict[str, list[str]]:
+168     """Повертає сутності, доступні для експорту, та їх поля."""
+169     return {name: columns for name, (_, columns) in EXPORT_ENTITIES.items()}
+170 
+171 
+172 @router.post("/import/products", response_model=ImportResult, summary="Імпорт товарів (CSV/JSON)")
+173 async def import_products_file(user: AdminUser, db: DbSession, file: Annotated[UploadFile, File()],
+174                                dry_run: Annotated[bool, Form()] = False) -> ImportResult:
+175     """Створює або оновлює товари за SKU; помилкові рядки пропускаються з описом причини."""
+176     records = parse_records(await _read_upload(file), file.filename or "")
+177     report = import_products(db, records, dry_run)
+178     if not dry_run:
+179         write_audit(db, user, "import", "products", None,
+180                     {"created": report.created, "updated": report.updated, "skipped": report.skipped})
+181     return ImportResult(**report.__dict__)
+182 
+183 
+184 # ---------------------------------------------------------------- сертифікати
+185 def _certificate_read(certificate: Certificate, warning_days: int) -> CertificateRead:
+186     """Доповнює сертифікат обчисленим статусом строку дії."""
+187     state, days_left = certificate_status(certificate.not_before, certificate.not_after, warning_days)
+188     return CertificateRead.model_validate(certificate).model_copy(update={"status": state, "days_left": days_left})
+189 
+190 
+191 @router.post("/certificates", response_model=CertificateRead, status_code=status.HTTP_201_CREATED,
+192              summary="Завантаження сертифіката")
+193 async def upload_certificate(user: AdminUser, db: DbSession, file: Annotated[UploadFile, File()],
+194                              name: Annotated[str, Form(min_length=2, max_length=100)],
+195                              purpose: Annotated[CertificatePurpose, Form()] = "server") -> CertificateRead:
+196     """Приймає PEM-сертифікат (без закритого ключа), перевіряє його та зберігає атрибути."""
+197     parsed = parse_pem(await _read_upload(file, limit=64 * 1024))
+198     if db.scalar(select(Certificate.id).where(Certificate.name == name)) is not None:
+199         raise ConflictError("already_exists", entity="Certificate", value=name)
+200     if db.scalar(select(Certificate.id).where(Certificate.fingerprint_sha256 == parsed.fingerprint_sha256)):
+201         raise ConflictError("already_exists", entity="Certificate", value=parsed.fingerprint_sha256[:16])
+202     certificate = Certificate(name=name, purpose=purpose, uploaded_by_id=user.id, **parsed.__dict__)
+203     db.add(certificate)
+204     db.commit()
+205     db.refresh(certificate)
+206     write_audit(db, user, "upload", "certificate", certificate.id, {"subject": parsed.subject})
+207     return _certificate_read(certificate, load_settings(db).cert_warning_days)
+208 
+209 
+210 @router.get("/certificates", response_model=list[CertificateRead], summary="Перелік сертифікатів")
+211 def list_certificates(user: AdminUser, db: DbSession) -> list[CertificateRead]:
+212     """Повертає сертифікати, впорядковані за датою завершення дії (спочатку ті, що спливають)."""
+213     warning = load_settings(db).cert_warning_days
+214     return [_certificate_read(c, warning) for c in db.scalars(select(Certificate).order_by(Certificate.not_after))]
+215 
+216 
+217 @router.get("/certificates/{certificate_id}/pem", summary="Завантаження PEM")
+218 def download_certificate(certificate_id: int, user: AdminUser, db: DbSession) -> Response:
+219     """Віддає сертифікат у форматі PEM (наприклад, для встановлення на Raspberry Pi)."""
+220     certificate = db.get(Certificate, certificate_id)
+221     if certificate is None:
+222         raise NotFoundError("Certificate", certificate_id)
+223     return Response(certificate.pem, media_type="application/x-pem-file",
+224                     headers={"Content-Disposition": f'attachment; filename="{certificate.name}.pem"'})
+225 
+226 
+227 @router.delete("/certificates/{certificate_id}", status_code=status.HTTP_204_NO_CONTENT,
+228                summary="Видалення сертифіката")
+229 def delete_certificate(certificate_id: int, user: AdminUser, db: DbSession) -> None:
+230     """Видаляє сертифікат зі сховища."""
+231     certificate = db.get(Certificate, certificate_id)
+232     if certificate is None:
+233         raise NotFoundError("Certificate", certificate_id)
+234     db.delete(certificate)
+235     db.commit()
+236     write_audit(db, user, "delete", "certificate", certificate_id)
+237 
+238 
+239 # ---------------------------------------------------------------- аудит і стан системи
+240 @router.get("/audit-log", response_model=Page[AuditEntryRead], summary="Журнал аудиту")
+241 def audit_log(user: AdminUser, db: DbSession, page: PageParams,
+242               user_id: Annotated[int | None, Query()] = None,
+243               action: Annotated[str | None, Query(max_length=40)] = None,
+244               entity: Annotated[str | None, Query(max_length=40)] = None,
+245               period_from: Annotated[datetime | None, Query(alias="from")] = None,
+246               period_to: Annotated[datetime | None, Query(alias="to")] = None) -> Page[AuditEntryRead]:
+247     """Повертає дії користувачів із фільтрами (найновіші першими)."""
+248     filters = []
+249     if user_id is not None:
+250         filters.append(AuditLogEntry.user_id == user_id)
+251     if action:
+252         filters.append(AuditLogEntry.action == action)
+253     if entity:
+254         filters.append(AuditLogEntry.entity == entity)
+255     if period_from is not None:
+256         filters.append(AuditLogEntry.created_at >= period_from)
+257     if period_to is not None:
+258         filters.append(AuditLogEntry.created_at < period_to)
+259     total = db.scalar(select(func.count(AuditLogEntry.id)).where(*filters)) or 0
+260     items = db.scalars(select(AuditLogEntry).where(*filters).order_by(AuditLogEntry.id.desc())
+261                        .limit(page.limit).offset(page.offset))
+262     return Page(items=list(items), total=total, limit=page.limit, offset=page.offset)
+263 
+264 
+265 @router.get("/system/status", response_model=SystemStatus, summary="Стан системи")
+266 def system_status(user: AdminUser, db: DbSession) -> SystemStatus:
+267     """Версія, розмір БД, кількість записів у таблицях, копії, сертифікати, стан LLM."""
+268     config = load_settings(db)
+269     tables = {t.name: db.scalar(select(func.count()).select_from(t)) or 0 for t in Base.metadata.sorted_tables}
+270     revision = db.execute(text("SELECT version_num FROM alembic_version")).scalar() \
+271         if db.execute(text("SELECT to_regclass('alembic_version')")).scalar() else None
+272     backups = BackupService(db).list()
+273     expiring = sum(1 for c in db.scalars(select(Certificate))
+274                    if certificate_status(c.not_before, c.not_after, config.cert_warning_days)[0] != "valid")
+275     return SystemStatus(
+276         version=APP_VERSION, database=db.execute(text("SELECT version()")).scalar().split(",")[0],
+277         schema_revision=revision,
+278         database_size_bytes=db.execute(text("SELECT pg_database_size(current_database())")).scalar(),
+279         tables=tables, backups=len(backups), last_backup_at=backups[0].created_at if backups else None,
+280         certificates_expiring=expiring, llm_enabled=config.llm_enabled, llm_configured=llm_available(config),
+281         server_time_utc=datetime.now(timezone.utc))
+282 
+283 
+284 @router.post("/maintenance/purge-telemetry", response_model=PurgeResult, summary="Очищення телеметрії")
+285 def purge(user: AdminUser, db: DbSession) -> PurgeResult:
+286     """Видаляє телеметрію, старшу за строк зберігання з налаштувань (мінімізація даних)."""
+287     retention = load_settings(db).telemetry_retention_days
+288     deleted = purge_telemetry(db, retention)
+289     write_audit(db, user, "purge", "telemetry", None, {"deleted": deleted, "retention_days": retention})
+290     return PurgeResult(deleted_telemetry=deleted, retention_days=retention)
+291 
+292 
+293 # ---------------------------------------------------------------- GDPR
+294 @privacy_router.get("/users/me/personal-data", summary="Експорт власних персональних даних")
+295 def my_personal_data(user: CurrentUser, db: DbSession) -> Response:
+296     """Повертає всі дані, пов'язані з користувачем, у машиночитному JSON (ст. 15, 20 GDPR)."""
+297     body = json.dumps(personal_data(db, user), ensure_ascii=False, indent=2)
+298     write_audit(db, user, "export", "personal_data", user.id)
+299     return Response(body.encode("utf-8"), media_type="application/json",
+300                     headers={"Content-Disposition": 'attachment; filename="my-personal-data.json"'})
+301 
+302 
+303 @router.post("/users/{user_id}/anonymize", response_model=UserRead, summary="Анонімізація користувача")
+304 def anonymize(user_id: int, user: AdminUser, db: DbSession) -> User:
+305     """Замінює персональні дані користувача знеособленими значеннями та блокує вхід (ст. 17 GDPR)."""
+306     if user_id == user.id:
+307         raise AppError("cannot_delete_self")
+308     target = db.get(User, user_id)
+309     if target is None:
+310         raise NotFoundError("User", user_id)
+311     result = anonymize_user(db, target)
+312     write_audit(db, user, "anonymize", "user", user_id)
+313     return result
+
+Лістинг В.10 – Інтернаціоналізація звітів
+Файл app/services/formatting.py
+ 1 """Інтернаціоналізація звітів: одиниці вимірювання, часові пояси, формат чисел і дат.
+ 2 
+ 3 У БД усі величини зберігаються в СІ (г, мм), а час – в UTC. Перетворення виконується лише
+ 4 під час формування відповіді відповідно до налаштувань користувача.
+ 5 """
+ 6 from datetime import datetime, timedelta
+ 7 from zoneinfo import ZoneInfo
+ 8 
+ 9 from babel.dates import format_datetime, format_timedelta
+10 from babel.numbers import format_decimal
+11 
+12 from app.models.enums import UnitSystem
+13 
+14 GRAMS_PER_OUNCE = 28.349523125
+15 MM_PER_INCH = 25.4
+16 BABEL_LOCALES = {"uk": "uk_UA", "en": "en_US"}
+17 TEXT_DIRECTION = {"uk": "ltr", "en": "ltr"}
+18 
+19 
+20 def convert_mass(grams: float, units: UnitSystem) -> tuple[float, str]:
+21     """Переводить масу з грамів у кг/г (метрична система) або унції/фунти (імперська)."""
+22     if units == UnitSystem.IMPERIAL:
+23         ounces = grams / GRAMS_PER_OUNCE
+24         return (round(ounces / 16, 3), "lb") if ounces >= 16 else (round(ounces, 2), "oz")
+25     return (round(grams / 1000, 3), "kg") if grams >= 1000 else (round(grams, 1), "g")
+26 
+27 
+28 def convert_length(millimetres: float, units: UnitSystem) -> tuple[float, str]:
+29     """Переводить довжину з мм у мм/м або дюйми/фути."""
+30     if units == UnitSystem.IMPERIAL:
+31         inches = millimetres / MM_PER_INCH
+32         return (round(inches / 12, 2), "ft") if inches >= 12 else (round(inches, 2), "in")
+33     return (round(millimetres / 1000, 3), "m") if millimetres >= 1000 else (round(millimetres, 1), "mm")
+34 
+35 
+36 class Formatter:
+37     """Форматує значення для конкретної мови, часового поясу та системи одиниць."""
+38 
+39     def __init__(self, locale: str, time_zone: str, units: UnitSystem) -> None:
+40         self.locale = BABEL_LOCALES.get(locale, "en_US")
+41         self.language = locale
+42         self.zone = ZoneInfo(time_zone)
+43         self.units = units
+44 
+45     def number(self, value: float, digits: int = 2) -> str:
+46         """Число з роздільниками розрядів і десятковим знаком мови (1 234,5 / 1,234.5)."""
+47         return format_decimal(round(value, digits), locale=self.locale)
+48 
+49     def mass(self, grams: float) -> str:
+50         """Маса з одиницею вимірювання."""
+51         value, unit = convert_mass(grams, self.units)
+52         return f"{self.number(value, 3)} {unit}"
+53 
+54     def length(self, millimetres: float) -> str:
+55         """Довжина з одиницею вимірювання."""
+56         value, unit = convert_length(millimetres, self.units)
+57         return f"{self.number(value, 2)} {unit}"
+58 
+59     def datetime(self, moment: datetime | None) -> str | None:
+60         """Дата й час у локальному часовому поясі користувача."""
+61         if moment is None:
+62             return None
+63         return format_datetime(moment, format="medium", tzinfo=self.zone, locale=self.locale)
+64 
+65     def duration(self, seconds: float | None) -> str | None:
+66         """Тривалість у зрозумілому для людини вигляді («2 хвилини» / «2 minutes»)."""
+67         if seconds is None:
+68             return None
+69         return format_timedelta(timedelta(seconds=seconds), threshold=1.1, locale=self.locale)
+70 
+71     def percent(self, ratio: float | None) -> str | None:
+72         """Відсоток із десятковим знаком мови."""
+73         return None if ratio is None else f"{self.number(ratio * 100, 1)} %"

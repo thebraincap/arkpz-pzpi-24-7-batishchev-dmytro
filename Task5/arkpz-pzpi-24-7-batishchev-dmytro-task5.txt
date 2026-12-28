@@ -1,0 +1,1171 @@
+МІНІСТЕРСТВО ОСВІТИ І НАУКИ УКРАЇНИ
+ХАРКІВСЬКИЙ НАЦІОНАЛЬНИЙ УНІВЕРСИТЕТ РАДІОЕЛЕКТРОНІКИ
+
+Кафедра програмної інженерії
+
+ЗВІТ
+з лабораторної роботи № 5
+з дисципліни «Аналіз та рефакторинг коду»
+на тему: «Розгортання програмної системи та демонстрація її роботи»
+
+Виконав: | Перевірив:
+ст. гр. ПЗПІ-24-7 | ст. викладач кафедри ПІ
+Батіщев Д. С. | асс. викл. Лапшин Д.Ю.
+
+Харків 2026
+
+1 ІСТОРІЯ ЗМІН
+
+Зміни в документі нотуються до таблиці 1.1.
+Таблиця 1.1 – Історія змін
+№ | Дата | Версія звіту | Опис змін та виправлень
+1 | 23.12.2026 | 0.1 | Створено звіт до лабораторної роботи № 5
+
+2 ЗАВДАННЯ
+
+Метою лабораторної роботи є розгортання програмної системи «DeskPick» (програмна система для комплектування складських замовлень настільним роботом), створеної в лабораторних роботах № 2–4, та демонстрація її функціональності, описаної в розділі 2.2 документа Vision & Scope.
+Завдання лабораторної роботи:
+– розгорнути реалізовану програмну систему;
+– перевірити та налаштувати роботу розгорнутої програмної системи;
+– продемонструвати функціональність, описану в розділі 2.2 Vision & Scope: бізнес-логіку, функції адміністрування серверної частини, функції налаштування IoT-клієнта та взаємодію IoT-клієнта і сервера;
+– створити відеозапис демонстрації з хронологічним описом і звіт до лабораторної роботи.
+
+3 ОПИС ВИКОНАНОЇ РОБОТИ
+
+3.1 Склад системи та спосіб розгортання
+
+Програмна система складається із серверної частини (FastAPI, PostgreSQL), розробленої в лабораторних роботах № 2 і № 3, та IoT-клієнта робота (ЛР4). Для розгортання обрано контейнеризацію Docker і опис усієї системи у файлі docker-compose.yml: так система однаково запускається на комп'ютері розробника з Docker Desktop (Windows, macOS) і на сервері з Docker Engine (Linux), а версії всіх компонентів зафіксовано в образах. Це відповідає залежності DE-2 документа Vision & Scope (хмарний провайдер або власний сервер з Docker).
+Робот у демонстраційному розгортанні працює в окремому контейнері в режимі симулятора обладнання: це той самий програмний код IoT-клієнта, що й на Raspberry Pi, але з реалізацією рівня абстракції обладнання, яка моделює механіку, датчик відстані та камеру. Справжній Raspberry Pi підключається до того самого сервера через локальну мережу (підрозділ 3.7). Склад служб наведено в таблиці 3.1, схему розгортання – на рисунку Б.1 (додаток Б).
+Таблиця 3.1 – Служби розгортання
+Служба | Образ | Призначення
+proxy | nginx 1.30 | Єдина точка входу: HTTPS (TLS 1.3), перенаправлення HTTP → HTTPS, заголовки безпеки, обмеження спроб входу
+api | deskpick/server 0.5.0 | Серверна частина, 2 процеси uvicorn; міграції БД під час запуску
+db | postgres:16 | База даних, доступна лише у внутрішній мережі
+robot | deskpick/iot 0.5.0 | IoT-клієнт (симулятор) і його локальний API
+backup | deskpick/server 0.5.0 | Планувальник резервних копій БД
+certs | deskpick/server 0.5.0 | Одноразово: центр сертифікації та сертифікат сервера
+provision | deskpick/server 0.5.0 | Одноразово: адміністратор, дані, робот і ключ, реєстр сертифікатів
+order, smoke | deskpick/server 0.5.0 | Інструменти демонстрації та перевірки (запуск на вимогу)
+
+3.2 Мережі, порти та сховища
+
+Служби розділено на дві віртуальні мережі. У мережі backend розташовані база даних, API та службові контейнери; у мережі frontend – nginx, API та робот. База даних не має опублікованих портів і недосяжна ні з комп'ютера, ні з контейнера робота. Назовні опубліковано лише порти nginx (443 і 80) та порт локального API робота, прив'язаний до адреси 127.0.0.1, тобто доступний тільки з цього комп'ютера (таблиця 3.2). Дані зберігаються в іменованих томах Docker і переживають перезапуск і оновлення контейнерів: pgdata (база даних), appdata (резервні копії та фото сканувань), robotdata (конфігурація, секрети та буфер робота). Сертифікати зберігаються в каталозі ./certs поруч із файлом розгортання, щоб CA можна було імпортувати в браузер і скопіювати на Raspberry Pi.
+Таблиця 3.2 – Опубліковані порти
+Порт | Служба | Призначення
+443/tcp | proxy | HTTPS: REST API, Swagger UI, API пристроїв
+80/tcp | proxy | Лише перенаправлення 301 на HTTPS
+127.0.0.1:8443/tcp | robot | Локальний API налаштування робота (HTTPS + токен)
+
+Номери портів задаються у файлі .env (HTTPS_PORT, HTTP_PORT, ROBOT_API_PORT), якщо стандартні порти на комп'ютері зайняті. Сервер працює за зворотним проксі, тому uvicorn запущено з параметром --proxy-headers: застосунок бачить справжню схему (https) та адресу клієнта.
+
+3.3 Захищені з'єднання та сертифікати
+
+Усі зовнішні з'єднання шифруються протоколом TLS 1.3 (вимога розділу 3.1 Vision & Scope). Для розгортання без публічного домену використано власний центр сертифікації: службовий контейнер certs скриптом gen_certs.py створює ключ CA (ECDSA P-256, 10 років) і випускає сертифікат сервера (397 днів – максимальний строк, який приймають браузери) з альтернативними іменами localhost, proxy, robot, deskpick.local, 127.0.0.1 та адресами з параметра DESKPICK_HOSTNAMES. Скрипт ідемпотентний: наявний CA зберігається, а сертифікат сервера перевипускається, лише якщо він не охоплює потрібні імена або спливає менш ніж за 30 днів.
+IoT-клієнт звертається до сервера за адресою https://proxy і перевіряє сертифікат саме цим CA (параметр server.ca_cert), тому підміна сервера в мережі неможлива. Той самий сертифікат використовує локальний API робота. Після запуску сертифікати CA і сервера автоматично реєструються в адміністративному реєстрі сертифікатів (ЛР3), де контролюється строк їхньої дії.
+Конфігурація nginx: лише TLSv1.3, вимкнені квитки сесій, заголовки Strict-Transport-Security (браузер надалі звертається лише через HTTPS), X-Content-Type-Options, X-Frame-Options, Referrer-Policy; приховано версію nginx; обмежено частоту запитів до /api/v1/auth/login – не більше 10 спроб на хвилину з однієї адреси (захист від підбору пароля, відповідь 429); розмір запиту обмежено 50 МБ (фото, файли імпорту, резервні копії).
+
+3.4 Конфігурація та секрети
+
+Усі параметри розгортання винесено у файл .env (шаблон – .env.example). Скрипт розгортання під час першого запуску створює .env з криптографічно стійкими випадковими значеннями пароля бази даних, секрету підпису JWT і пароля адміністратора, тому в розгорнутій системі немає типових паролів. Файли .env і каталог certs внесено до .gitignore. Контейнери серверної частини та робота працюють від імені непривілейованих користувачів (uid 10000 і 10001); права root мають лише одноразові службові контейнери certs і provision, яким потрібно змінювати власників файлів. Ключ пристрою та токен локального API робота зберігаються в secrets.json з правами 0600.
+
+3.5 Автоматичне початкове налаштування
+
+Порожня розгорнута система не готова до роботи: немає адміністратора, робот не має ключа пристрою, а IoT-клієнт – конфігурації. Ці кроки виконує одноразова служба provision (скрипт provision.py), яка запускається після того, як API пройде перевірку стану:
+– очікування готовності API (міграції застосовуються під час його запуску);
+– реєстрація адміністратора з облікових даних .env – перший користувач системи отримує роль адміністратора;
+– за DEMO_DATA=1 і порожньої бази – створення демонстраційного складу 4 × 6, шести товарів, чотирьох замовлень і робота та планування першого замовлення;
+– видача роботу ключа пристрою і запис config.json та secrets.json IoT-клієнта в том robotdata (адреса сервера, CA, режим, параметри локального API);
+– реєстрація сертифікатів розгортання в реєстрі сертифікатів сервера.
+Скрипт ідемпотентний: під час повторного запуску він знаходить наявного робота, перевіряє чинність ключа запитом GET /device/me (новий ключ видається лише за потреби), не перезаписує змінену користувачем конфігурацію робота і не дублює сертифікати. Порядок запуску задано умовами depends_on: робот і планувальник копій стартують тільки після успішного завершення provision, nginx – після проходження перевірки стану API.
+
+3.6 Резервне копіювання
+
+Служба backup раз на BACKUP_INTERVAL_HOURS годин (за замовчуванням – 24) входить як адміністратор і створює резервну копію бази даних через POST /admin/backups (ЛР3). Кількість збережених копій обмежує сервер (налаштування backup_keep), тому том не переповнюється. Якщо сервер тимчасово недоступний, спроба повторюється через 5 хвилин. Копії зберігаються в томі appdata, доступні для завантаження та відновлення в адміністративному API.
+
+3.7 Процедура розгортання
+
+Розгортання виконується однією командою: deploy.ps1 для Windows PowerShell або deploy.sh для Linux і macOS. Скрипт перевіряє, що Docker запущено, створює .env (за потреби), збирає образи, запускає систему, виводить журнал початкового налаштування, адресу Swagger UI, облікові дані адміністратора і стан служб, а з параметром -Test – виконує перевірку розгортання. Параметр -Reset видаляє томи та сертифікати й розгортає систему заново. Скрипт для PowerShell збережено в UTF-8 з міткою порядку байтів, бо Windows PowerShell 5.1 інакше читає кирилицю в кодуванні ANSI, а .env записується без цієї мітки – так його однаково читає Docker Compose на будь-якій системі.
+Вивід розгортання на чистій системі (пароль приховано):
+ 1 [ok] API доступний: http://api:8000
+ 2 [ok] адміністратор: admin@deskpick.example.com
+ 3 Склад #1: 24 комірок, товарів: 6
+ 4 Мітка комірки A2 для сканування: DP1-A2
+ 5 Черга замовлень (S = w1·P + w2·U + w3·A):
+ 6   1. #3 SHOP-1003: S=0.4626 (P=0.5, U=0.6073, A=0.0), залишків достатньо: True
+ 7   2. #1 SHOP-1001: S=0.3753 (P=0.75, U=0.0009, A=0.0001), залишків достатньо: True
+ 8   3. #2 SHOP-1002: S=0.125 (P=0.25, U=0.0, A=0.0), залишків достатньо: True
+ 9   4. #4 SHOP-1004: S=0.5 (P=1.0, U=0.0, A=0.0), залишків достатньо: False
+10 Сплановано замовлення #3: рейсів 2 (нижня межа 2), час переміщень 12.6 с замість 14.0 с (−10.0 %), робот #1
+11 [ok] створено демонстраційні дані: склад 4×6, 6 товарів, 4 замовлення, робот
+12 [ok] конфігурація робота: /robot/config.json
+13 [ok] секрети робота: /robot/secrets.json (0600)
+14 [ok] сертифікат ca.crt зареєстровано як «deskpick-local-ca», дійсний до 2036-12-20
+15 [ok] сертифікат server.crt зареєстровано як «nginx-tls», дійсний до 2028-01-24
+16 Початкове налаштування завершено.
+17 
+18 DeskPick розгорнуто:
+19   Swagger UI:      https://localhost:443/docs
+20   Адміністратор:   admin@deskpick.example.com / Dp-••••••••
+21   Сертифікат CA:   /home/user/deploy/certs/ca.crt (імпортуйте в довірені, щоб браузер не попереджав)
+22   Журнал робота:   docker compose logs -f robot
+23   Локальний API:   docker compose exec robot deskpick-iot api get /status
+24 NAME                IMAGE                   COMMAND                  SERVICE   CREATED          STATUS                                     PORTS
+25 deskpick-api-1      deskpick/server:0.5.0   "sh -c 'alembic upgr…"   api       12 seconds ago   Up 8 seconds (healthy)                     8000/tcp
+26 deskpick-backup-1   deskpick/server:0.5.0   "python scripts/back…"   backup    12 seconds ago   Up Less than a second                      8000/tcp
+27 deskpick-db-1       postgres:16             "docker-entrypoint.s…"   db        12 seconds ago   Up 12 seconds (healthy)                    5432/tcp
+28 deskpick-proxy-1    nginx:1.30-alpine       "/docker-entrypoint.…"   proxy     12 seconds ago   Up 2 seconds                               0.0.0.0:80->80/tcp, 0.0.0.0:443->443/tcp
+29 deskpick-robot-1    deskpick/iot:0.5.0      "deskpick-iot run"       robot     12 seconds ago   Up Less than a second (health: starting)   127.0.0.1:8443->8443/tcp
+Стан служб після запуску:
+1 SERVICE   IMAGE                   STATUS                        PORTS
+2 api       deskpick/server:0.5.0   Up About a minute (healthy)   8000/tcp
+3 backup    deskpick/server:0.5.0   Up About a minute             8000/tcp
+4 db        postgres:16             Up About a minute (healthy)   5432/tcp
+5 proxy     nginx:1.30-alpine       Up About a minute             0.0.0.0:80->80/tcp, 0.0.0.0:443->443/tcp
+6 robot     deskpick/iot:0.5.0      Up About a minute (healthy)   127.0.0.1:8443->8443/tcp
+Для підключення справжнього Raspberry Pi до IP-адреси комп'ютера в мережі цю адресу додають у DESKPICK_HOSTNAMES і перевипускають сертифікат (docker compose run --rm certs), копіюють ca.crt на Raspberry Pi, встановлюють клієнт командою pip install "./deskpick-iot[rpi]" і ініціалізують його з адресою https://<IP> та ключем пристрою. Для цього клієнт отримав файл pyproject.toml: після встановлення команда deskpick-iot доступна з будь-якого каталогу.
+
+3.8 Перевірка та налаштування розгорнутої системи
+
+Для перевірки розроблено скрипт verify_deployment.py (служба smoke), який звертається до системи так само, як зовнішні клієнти: через nginx з перевіркою сертифіката CA та до локального API робота. Скрипт перевіряє інфраструктуру (TLS 1.3, перенаправлення, заголовки безпеки, документацію API) і кожну головну функцію з розділу 2.2 Vision & Scope: створює тестове замовлення, перевіряє його місце в черзі, планує його, чекає на виконання роботом і перевіряє архів, аналітику, локалізацію, адміністрування та налаштування робота. Результат на щойно розгорнутій системі:
+ 1 ✓ INF HTTPS, TLS 1.3, перевірка сертифіката CA                             TLSv1.3, TLS_AES_256_GCM_SHA384
+ 2 ✓ INF HTTP перенаправляється на HTTPS, заголовки безпеки                   301 → https://proxy:443/health; HSTS: max-age=31536000
+ 3 ✓ INF Swagger UI та OpenAPI доступні через проксі                          DeskPick API 0.5.0, 98 операцій
+ 4 ✓ SEC Автентифікація: вхід адміністратора, відмова з неправильним паролем  JWT отримано, неправильний пароль → 401
+ 5 ✓ MF-1 Склад: комірки з координатами та залишками                          «Демо-макет»: 24 комірок, 6 товарів
+ 6 ✓ MF-2 Замовлення: створення                                               SMOKE-1798047218: RES-10K × 1, статус new
+ 7 ✓ MF-3 Інтелектуальна черга: оцінка S = w1·P + w2·U + w3·A                 замовлення на позиції 1 з 4, S = 0.5
+ 8 ✓ MF-4 Планування: рейси (FFD), маршрут (NN + 2-opt), вибір робота         рейсів 1, робот «Picker-1», час переміщень 7.7 с
+ 9 ✓ MF-5 Взаємодія з роботом: IoT-клієнт отримав і виконав завдання          виконання #3: success, 1 од.
+10 ✓ MF-5 Телеметрія робота надходить                                         стан idle, CPU 47.0 °C, ПЗ робота 0.5.0, останній зв'язок 17:33:40 UTC
+11 ✓ MF-6 Контроль якості: сканування мітки, перевірка кількості датчиком     кроків підтверджено: 1; записів сканування в архіві: 5
+12 ✓ MF-10 Архів: траєкторія виконання, звіт і пояснення                      траєкторія: 107 точок, 1156.6 мм; пояснення: rules
+13 ✓ MF-7 Аналітика: KPI та ABC-аналіз                                        виконань 3, відібрано 7 од., ABC: 6 товарів
+14 ✓ MF-9 Локалізація: uk/en, метрична/імперська система, часовий пояс        uk: 237,8 g, 23 груд. 2026 р., 19:33:41 | en: 8.39 oz, Dec 23, 2026, 12:33:41 PM
+15 ✓ MF-8 Адміністрування: налаштування, резервна копія, експорт              копія deskpick-20261223T173341Z-smoke.json.gz (8121 Б); експорт товарів CSV: 6 рядків
+16 ✓ MF-8 Сертифікати розгортання в реєстрі, журнал аудиту, стан системи      сертифікатів 2 (nginx-tls: valid, deskpick-local-ca: valid); записів аудиту 28; версія 0.5.0
+17 ✓ IoT Локальний API робота: HTTPS, токен, стан                             без токена → 401; ПЗ 0.5.0, безпека normal, буфер 0
+18 ✓ IoT Зміна налаштувань робота з перевіркою значень                        некоректне → 422; швидкість 100.0 → 90 → 100.0
+19 
+20 Перевірок: 18, успішно: 18, помилок: 0
+Під час перевірки розгорнутої системи виявлено та виправлено такі недоліки:
+– періодичність телеметрії IoT-клієнта обчислювалася за модельним годинником симулятора, який не рухається, поки робот стоїть, тому після запуску телеметрія надсилалася лише після завдань; розрахунок переведено на монотонний системний годинник, додано тест;
+– під час обриву зв'язку цикл роботи кожні 2 с повторював повідомлення про недоступність сервера; тепер журнал фіксує лише зміну стану зв'язку («сервер недоступний» / «зв'язок відновлено») і кількість повідомлень, надісланих із буфера;
+– образ сервера успадковував перевірку стану API для службових контейнерів, через що планувальник копій мав би стан unhealthy; для них перевірку вимкнено, а для робота додано власну перевірку через його локальний API;
+– скрипт перевірки мав ім'я smoke_test.py і збирався pytest разом із модульними тестами; його перейменовано на verify_deployment.py;
+– адреса адміністратора в домені .local відхиляється валідатором e-mail сервера, тому використано домен deskpick.example.com.
+Додатково вручну перевірено: повторний запуск розгортання (ідемпотентність – робот і ключ зберігаються), зупинку nginx на 20 с (робот зберіг 3 повідомлення в буфері і надіслав їх після відновлення зв'язку), несправності робота (зрив захоплення, нестача), програмну аварійну зупинку з подальшим відновленням (завдання, сплановане під час зупинки, робот забрав сам), калібрування за запитом адміністратора (81,22 кроку/мм за справжніх 81,2) і створення копії планувальником.
+
+3.9 Демонстрація функціональності
+
+Відповідність головних функцій із розділу 2.2 Vision & Scope до фрагментів відеозапису наведено в таблиці 3.3.
+Таблиця 3.3 – Демонстрація головних функцій системи
+Функція | Що демонструється | Час
+MF-1 Керування складом | Склад, комірки з координатами й мітками, товари, залишки | 02:50
+MF-2 Замовлення | Створення замовлення, статуси | 02:50
+MF-3 Черга | Оцінка S = w1·P + w2·U + w3·A, порядок черги, нестача | 03:40
+MF-4 Планування | Рейси FFD, маршрут NN + 2-opt, вибір робота, економія часу | 03:40
+MF-5 Керування роботом | Виконання завдання, телеметрія, аварійна зупинка, калібрування | 04:40, 06:40, 07:40
+MF-6 Контроль якості | Сканування мітки, підрахунок одиниць датчиком, нестача | 04:40, 05:40
+MF-7 Аналітика | KPI, ABC-аналіз і рекомендації | 09:00
+MF-8 Адміністрування | Налаштування, резервні копії, експорт/імпорт, сертифікати, аудит, GDPR | 09:50
+MF-9 Локалізація | uk/en, метрична/імперська система, часовий пояс | 09:00
+MF-10 Архів і пояснення | Траєкторія, сканування, звіт виконання, пояснення збою | 04:40, 05:40
+Налаштування IoT-клієнта | Локальний API: стан, зміна параметрів з перевіркою, jog-рух | 08:20
+
+4 ВИСНОВКИ
+
+У результаті виконання лабораторної роботи програмну систему DeskPick розгорнуто за допомогою Docker Compose: серверна частина з базою даних PostgreSQL працює за зворотним проксі nginx з шифруванням TLS 1.3 і сертифікатами власного центру сертифікації, IoT-клієнт робота взаємодіє із сервером через HTTPS з перевіркою сертифіката, налаштовано автоматичне початкове налаштування, резервне копіювання за розкладом, ізоляцію бази даних у внутрішній мережі та генерацію секретів. Розгортання виконується однією командою на Windows і Linux. Працездатність розгорнутої системи підтверджено автоматичною перевіркою (18 з 18 перевірок) і ручними сценаріями відмов; виявлені під час перевірки недоліки виправлено. Підготовлено відеодемонстрацію функціональності з розділу 2.2 Vision & Scope.
+
+ДОДАТОК А
+Відеозапис демонстрації на YouTube
+
+Посилання на програмний код: https://github.com/thebraincap/arkpz-pzpi-24-7-batishchev-dmytro/tree/main/Task5
+
+ДОДАТОК Б
+Графічні матеріали
+
+Рисунок Б.1 – UML-діаграма розгортання програмної системи DeskPick
+
+ДОДАТОК В
+Програмний код розгортання
+
+Лістинг В.1 – Опис служб розгортання
+Файл deploy/docker-compose.yml
+  1 # Розгортання програмної системи DeskPick: PostgreSQL, API, nginx (HTTPS, TLS 1.3),
+  2 # IoT-клієнт робота (симулятор), планувальник резервних копій і початкове налаштування.
+  3 # Запуск: deploy.ps1 (Windows) або deploy.sh (Linux/macOS); параметри – у файлі .env.
+  4 name: deskpick
+  5 
+  6 x-server-image: &server-image
+  7   image: deskpick/server:0.5.0
+  8   build: ../deskpick-server
+  9 
+ 10 x-admin-env: &admin-env
+ 11   API_URL: http://api:8000
+ 12   ADMIN_EMAIL: ${ADMIN_EMAIL}
+ 13   ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+ 14 
+ 15 services:
+ 16   certs:                      # одноразово: власний CA і сертифікат сервера в ./certs
+ 17     <<: *server-image
+ 18     user: "0"
+ 19     command: ["python", "scripts/gen_certs.py", "/certs"]
+ 20     environment:
+ 21       DESKPICK_HOSTNAMES: ${DESKPICK_HOSTNAMES:-}
+ 22       CERT_KEY_UID: "10001"   # ключ читає локальний API робота (користувач robot)
+ 23     volumes: ["./certs:/certs"]
+ 24     healthcheck: {disable: true}
+ 25     restart: "no"
+ 26 
+ 27   db:
+ 28     image: postgres:16
+ 29     environment:
+ 30       POSTGRES_DB: deskpick
+ 31       POSTGRES_USER: deskpick
+ 32       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+ 33     volumes: ["pgdata:/var/lib/postgresql/data"]
+ 34     networks: [backend]       # база недоступна ззовні
+ 35     healthcheck:
+ 36       test: ["CMD-SHELL", "pg_isready -U deskpick -d deskpick"]
+ 37       interval: 3s
+ 38       retries: 20
+ 39     restart: unless-stopped
+ 40 
+ 41   api:
+ 42     <<: *server-image
+ 43     command: ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2 --proxy-headers --forwarded-allow-ips '*'"]
+ 44     environment:
+ 45       DATABASE_URL: postgresql+psycopg://deskpick:${POSTGRES_PASSWORD}@db:5432/deskpick
+ 46       JWT_SECRET: ${JWT_SECRET}
+ 47       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+ 48       CORS_ORIGINS: https://localhost
+ 49       MEDIA_DIR: /data/media
+ 50       BACKUP_DIR: /data/backups
+ 51     volumes: ["appdata:/data"]
+ 52     networks: [backend, frontend]
+ 53     depends_on:
+ 54       db: {condition: service_healthy}
+ 55     restart: unless-stopped
+ 56 
+ 57   provision:                  # одноразово: адміністратор, демо-дані, робот і його ключ, реєстр сертифікатів
+ 58     <<: *server-image
+ 59     user: "0"
+ 60     command: ["python", "scripts/provision.py"]
+ 61     environment:
+ 62       <<: *admin-env
+ 63       DEMO_DATA: ${DEMO_DATA:-1}
+ 64       ROBOT_SERIAL: DP-0001
+ 65       ROBOT_SERVER_URL: https://proxy
+ 66       ROBOT_HOME: /robot
+ 67       ROBOT_UID: "10001"
+ 68       CERTS_DIR: /certs
+ 69     volumes: ["./certs:/certs:ro", "robotdata:/robot"]
+ 70     networks: [backend]
+ 71     healthcheck: {disable: true}
+ 72     depends_on:
+ 73       api: {condition: service_healthy}
+ 74       certs: {condition: service_completed_successfully}
+ 75     restart: "no"
+ 76 
+ 77   proxy:
+ 78     image: nginx:1.30-alpine
+ 79     environment:
+ 80       PUBLIC_HTTPS_PORT: ${HTTPS_PORT:-443}
+ 81     ports:
+ 82       - "${HTTPS_PORT:-443}:443"
+ 83       - "${HTTP_PORT:-80}:80"
+ 84     volumes:
+ 85       - ./nginx/deskpick.conf.template:/etc/nginx/templates/default.conf.template:ro
+ 86       - ./certs:/etc/nginx/certs:ro
+ 87     networks:
+ 88       frontend:
+ 89         aliases: [proxy]
+ 90     depends_on:
+ 91       api: {condition: service_healthy}
+ 92       certs: {condition: service_completed_successfully}
+ 93     restart: unless-stopped
+ 94 
+ 95   robot:                      # IoT-клієнт (симулятор обладнання) – звертається до сервера через nginx (HTTPS)
+ 96     image: deskpick/iot:0.5.0
+ 97     build: ../deskpick-iot
+ 98     volumes: ["robotdata:/data/robot", "./certs:/certs:ro"]
+ 99     ports: ["127.0.0.1:${ROBOT_API_PORT:-8443}:8443"]   # локальний API – лише з цього комп'ютера
+100     networks: [frontend]
+101     healthcheck:
+102       test: ["CMD", "python", "-c", "import ssl, urllib.request; urllib.request.urlopen('https://127.0.0.1:8443/health', context=ssl._create_unverified_context(), timeout=3)"]
+103       interval: 15s
+104       timeout: 5s
+105       retries: 3
+106     depends_on:
+107       provision: {condition: service_completed_successfully}
+108       proxy: {condition: service_started}
+109     restart: unless-stopped
+110 
+111   backup:                     # резервна копія БД кожні BACKUP_INTERVAL_HOURS годин
+112     <<: *server-image
+113     command: ["python", "scripts/backup_scheduler.py"]
+114     environment:
+115       <<: *admin-env
+116       BACKUP_INTERVAL_HOURS: ${BACKUP_INTERVAL_HOURS:-24}
+117       BACKUP_FIRST_DELAY_MIN: ${BACKUP_FIRST_DELAY_MIN:-10}
+118     networks: [backend]
+119     healthcheck: {disable: true}   # перевірка стану образу сервера стосується лише служби api
+120     depends_on:
+121       provision: {condition: service_completed_successfully}
+122     restart: unless-stopped
+123 
+124   order:                      # демонстрація: створити й спланувати замовлення – docker compose run --rm order
+125     <<: *server-image
+126     profiles: ["tools"]
+127     command: ["python", "scripts/plan_next.py", "--url", "http://api:8000", "--new"]
+128     environment:
+129       ADMIN_EMAIL: ${ADMIN_EMAIL}
+130       ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+131     networks: [backend]
+132     healthcheck: {disable: true}
+133 
+134   smoke:                      # перевірка розгорнутої системи: docker compose run --rm smoke
+135     <<: *server-image
+136     profiles: ["test"]
+137     user: "0"
+138     command: ["python", "scripts/verify_deployment.py"]
+139     environment:
+140       ADMIN_EMAIL: ${ADMIN_EMAIL}
+141       ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+142       PUBLIC_URL: https://proxy
+143       ROBOT_URL: https://robot:8443
+144       CA_CERT: /certs/ca.crt
+145       ROBOT_HOME: /robot
+146     volumes: ["./certs:/certs:ro", "robotdata:/robot:ro"]
+147     networks: [frontend]
+148     healthcheck: {disable: true}
+149 
+150 networks:
+151   backend:
+152   frontend:
+153 
+154 volumes:
+155   pgdata:
+156   appdata:
+157   robotdata:
+
+Лістинг В.2 – Конфігурація nginx
+Файл deploy/nginx/deskpick.conf.template
+ 1 # Зворотний проксі DeskPick. ${PUBLIC_HTTPS_PORT} підставляється під час запуску контейнера
+ 2 # (змінні nginx на кшталт $host залишаються без змін).
+ 3 limit_req_zone $binary_remote_addr zone=login:10m rate=10r/m;
+ 4 
+ 5 server {
+ 6     listen 80;
+ 7     server_name _;
+ 8     server_tokens off;
+ 9     location / {
+10         return 301 https://$host:${PUBLIC_HTTPS_PORT}$request_uri;
+11     }
+12 }
+13 
+14 server {
+15     listen 443 ssl;
+16     http2 on;
+17     server_name _;
+18     server_tokens off;
+19 
+20     ssl_certificate     /etc/nginx/certs/server.crt;
+21     ssl_certificate_key /etc/nginx/certs/server.key;
+22     ssl_protocols       TLSv1.3;
+23     ssl_session_cache   shared:TLS:10m;
+24     ssl_session_timeout 1d;
+25     ssl_session_tickets off;
+26 
+27     add_header Strict-Transport-Security "max-age=31536000" always;
+28     add_header X-Content-Type-Options "nosniff" always;
+29     add_header X-Frame-Options "DENY" always;
+30     add_header Referrer-Policy "no-referrer" always;
+31 
+32     client_max_body_size 50m;          # фото сканувань, файли імпорту та резервні копії
+33     gzip on;
+34     gzip_types application/json text/csv;
+35 
+36     proxy_set_header Host              $host;
+37     proxy_set_header X-Real-IP         $remote_addr;
+38     proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+39     proxy_set_header X-Forwarded-Proto $scheme;
+40     proxy_read_timeout 120s;
+41 
+42     # Захист від підбору пароля: не більше 10 спроб входу на хвилину з однієї адреси.
+43     location = /api/v1/auth/login {
+44         limit_req zone=login burst=10 nodelay;
+45         limit_req_status 429;
+46         proxy_pass http://api:8000;
+47     }
+48 
+49     location / {
+50         proxy_pass http://api:8000;
+51     }
+52 }
+
+Лістинг В.3 – Скрипт розгортання для Windows PowerShell
+Файл deploy/deploy.ps1
+ 1 <#
+ 2   Розгортання DeskPick однією командою (Windows PowerShell 5.1 / PowerShell 7).
+ 3     .\deploy.ps1          – створити .env (за потреби), зібрати образи й запустити систему
+ 4     .\deploy.ps1 -Test    – те саме + перевірка розгорнутої системи
+ 5     .\deploy.ps1 -Reset   – видалити всі дані й сертифікати та розгорнути заново
+ 6   Якщо запуск скриптів заборонено: powershell -ExecutionPolicy Bypass -File .\deploy.ps1
+ 7 #>
+ 8 param([switch]$Reset, [switch]$Test)
+ 9 $ErrorActionPreference = "Stop"
+10 Set-Location $PSScriptRoot
+11 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+12 
+13 function Invoke-Docker {
+14     # Запускає docker з аргументами й зупиняє скрипт, якщо команда завершилася з помилкою.
+15     & docker @args
+16     if ($LASTEXITCODE -ne 0) { throw "Команда 'docker $($args -join ' ')' завершилася з кодом $LASTEXITCODE" }
+17 }
+18 
+19 function New-Secret([int]$Bytes) {
+20     # Криптографічно стійкий випадковий рядок (base64url).
+21     $data = New-Object byte[] $Bytes
+22     [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($data)
+23     return [Convert]::ToBase64String($data).TrimEnd('=').Replace('+', '-').Replace('/', '_')
+24 }
+25 
+26 # У Windows PowerShell 5.1 перенаправлений stderr зовнішньої програми може стати помилкою – тимчасово вимикаємо Stop.
+27 $ErrorActionPreference = "Continue"
+28 & docker info *> $null
+29 $dockerReady = ($LASTEXITCODE -eq 0)
+30 $ErrorActionPreference = "Stop"
+31 if (-not $dockerReady) { throw "Docker не запущено: відкрийте Docker Desktop і дочекайтеся статусу Running" }
+32 
+33 if ($Reset) {
+34     Invoke-Docker compose --profile test down -v --remove-orphans
+35     if (Test-Path certs) { Remove-Item -Recurse -Force certs }
+36 }
+37 
+38 if (-not (Test-Path .env)) {
+39     $text = (Get-Content .env.example -Raw -Encoding UTF8) `
+40         -replace '(?m)^POSTGRES_PASSWORD=.*$', "POSTGRES_PASSWORD=$(New-Secret 24)" `
+41         -replace '(?m)^JWT_SECRET=.*$', "JWT_SECRET=$(New-Secret 48)" `
+42         -replace '(?m)^ADMIN_PASSWORD=.*$', "ADMIN_PASSWORD=Dp-$(New-Secret 12)"
+43     # UTF-8 без BOM і з LF: так .env однаково читає docker compose на будь-якій системі.
+44     [System.IO.File]::WriteAllText((Join-Path $PSScriptRoot ".env"), ($text -replace "`r`n", "`n"),
+45                                    (New-Object System.Text.UTF8Encoding $false))
+46     Write-Host "Створено .env з випадковими паролями"
+47 }
+48 
+49 Invoke-Docker compose up -d --build
+50 Invoke-Docker compose logs --no-log-prefix provision
+51 
+52 $envValues = @{}
+53 Get-Content .env -Encoding UTF8 | Where-Object { $_ -match '^\s*([A-Z_]+)=(.*)$' } |
+54     ForEach-Object { $envValues[$Matches[1]] = $Matches[2] }
+55 $port = if ($envValues["HTTPS_PORT"]) { $envValues["HTTPS_PORT"] } else { "443" }
+56 
+57 Write-Host ""
+58 Write-Host "DeskPick розгорнуто:" -ForegroundColor Green
+59 Write-Host "  Swagger UI:      https://localhost:$port/docs"
+60 Write-Host "  Адміністратор:   $($envValues['ADMIN_EMAIL']) / $($envValues['ADMIN_PASSWORD'])"
+61 Write-Host "  Сертифікат CA:   $(Join-Path $PSScriptRoot 'certs\ca.crt')"
+62 Write-Host "  Журнал робота:   docker compose logs -f robot"
+63 Write-Host "  Локальний API:   docker compose exec robot deskpick-iot api get /status"
+64 Invoke-Docker compose ps
+65 
+66 if ($Test) {
+67     Invoke-Docker compose run --rm smoke
+68 }
+
+Лістинг В.4 – Скрипт розгортання для Linux/macOS
+Файл deploy/deploy.sh
+ 1 #!/usr/bin/env sh
+ 2 # Розгортання DeskPick однією командою (Linux/macOS).
+ 3 #   ./deploy.sh            – створити .env (за потреби), зібрати образи й запустити систему
+ 4 #   ./deploy.sh --test     – те саме + перевірка розгорнутої системи
+ 5 #   ./deploy.sh --reset    – видалити всі дані й сертифікати та розгорнути заново
+ 6 set -eu
+ 7 cd "$(dirname "$0")"
+ 8 
+ 9 RESET=0; TEST=0
+10 for arg in "$@"; do
+11   case "$arg" in
+12     --reset) RESET=1 ;;
+13     --test) TEST=1 ;;
+14     *) echo "невідомий параметр: $arg"; exit 2 ;;
+15   esac
+16 done
+17 
+18 docker info >/dev/null 2>&1 || { echo "Docker не запущено"; exit 1; }
+19 
+20 if [ "$RESET" = 1 ]; then
+21   docker compose --profile test down -v --remove-orphans
+22   rm -rf certs
+23 fi
+24 
+25 secret() { python3 -c "import secrets; print(secrets.token_urlsafe($1))" 2>/dev/null \
+26   || head -c "$1" /dev/urandom | base64 | tr -d '/+=\n' | cut -c1-"$1"; }
+27 
+28 if [ ! -f .env ]; then
+29   sed -e "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=$(secret 24)|" \
+30       -e "s|^JWT_SECRET=.*|JWT_SECRET=$(secret 48)|" \
+31       -e "s|^ADMIN_PASSWORD=.*|ADMIN_PASSWORD=Dp-$(secret 12)|" .env.example > .env
+32   chmod 600 .env
+33   echo "Створено .env з випадковими паролями"
+34 fi
+35 
+36 docker compose up -d --build
+37 docker compose logs --no-log-prefix provision
+38 
+39 . ./.env
+40 echo
+41 echo "DeskPick розгорнуто:"
+42 echo "  Swagger UI:      https://localhost:${HTTPS_PORT:-443}/docs"
+43 echo "  Адміністратор:   ${ADMIN_EMAIL} / ${ADMIN_PASSWORD}"
+44 echo "  Сертифікат CA:   $(pwd)/certs/ca.crt (імпортуйте в довірені, щоб браузер не попереджав)"
+45 echo "  Журнал робота:   docker compose logs -f robot"
+46 echo "  Локальний API:   docker compose exec robot deskpick-iot api get /status"
+47 docker compose ps
+48 
+49 if [ "$TEST" = 1 ]; then
+50   docker compose run --rm smoke
+51 fi
+
+Лістинг В.5 – Генерація сертифікатів
+Файл deskpick-server/scripts/gen_certs.py
+  1 """Створює власний центр сертифікації (CA) і TLS-сертифікат сервера для розгортання DeskPick.
+  2 
+  3 Використання: python scripts/gen_certs.py <каталог> [ім'я або IP …]
+  4 
+  5 * ca.crt / ca.key – центр сертифікації (10 років); ca.crt імпортують у довірені сертифікати
+  6   браузера та вказують IoT-клієнту (server.ca_cert);
+  7 * server.crt / server.key – сертифікат nginx і локального API робота (397 днів – межа браузерів);
+  8   власником server.key можна зробити користувача служби робота змінною CERT_KEY_UID.
+  9 
+ 10 Скрипт ідемпотентний: наявний CA зберігається, а сертифікат сервера перевипускається лише тоді,
+ 11 коли він не охоплює потрібні імена або спливає менш ніж за 30 днів. Додаткові імена й IP-адреси
+ 12 (наприклад, IP комп'ютера для робота в локальній мережі) задаються аргументами або змінною
+ 13 DESKPICK_HOSTNAMES через кому.
+ 14 """
+ 15 import ipaddress
+ 16 import os
+ 17 import sys
+ 18 from datetime import datetime, timedelta, timezone
+ 19 from pathlib import Path
+ 20 
+ 21 from cryptography import x509
+ 22 from cryptography.hazmat.primitives import hashes, serialization
+ 23 from cryptography.hazmat.primitives.asymmetric import ec
+ 24 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+ 25 
+ 26 DEFAULT_NAMES = ("localhost", "proxy", "robot", "deskpick.local", "127.0.0.1")
+ 27 SERVER_DAYS, CA_DAYS, RENEW_BEFORE_DAYS = 397, 3650, 30
+ 28 
+ 29 
+ 30 def _write_key(path: Path, key: ec.EllipticCurvePrivateKey) -> None:
+ 31     path.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+ 32                                        serialization.NoEncryption()))
+ 33     try:
+ 34         path.chmod(0o640)
+ 35     except OSError:  # спільні каталоги Windows (Docker Desktop) не підтримують права POSIX
+ 36         pass
+ 37 
+ 38 
+ 39 def _give_key_to_service(path: Path) -> None:
+ 40     """Передає ключ сервера користувачу служби (CERT_KEY_UID), щоб його читав локальний API робота."""
+ 41     uid = os.getenv("CERT_KEY_UID")
+ 42     if not uid:
+ 43         return
+ 44     try:
+ 45         os.chown(path, int(uid), -1)
+ 46     except OSError as error:  # спільні каталоги Windows не підтримують власників POSIX – це не помилка
+ 47         print(f"не вдалося змінити власника {path}: {error}")
+ 48 
+ 49 
+ 50 def _san(names: list[str]) -> x509.SubjectAlternativeName:
+ 51     entries: list[x509.GeneralName] = []
+ 52     for name in names:
+ 53         try:
+ 54             entries.append(x509.IPAddress(ipaddress.ip_address(name)))
+ 55         except ValueError:
+ 56             entries.append(x509.DNSName(name))
+ 57     return x509.SubjectAlternativeName(entries)
+ 58 
+ 59 
+ 60 def load_or_create_ca(directory: Path) -> tuple[x509.Certificate, ec.EllipticCurvePrivateKey]:
+ 61     """Завантажує CA або створює новий."""
+ 62     cert_path, key_path = directory / "ca.crt", directory / "ca.key"
+ 63     if cert_path.exists() and key_path.exists():
+ 64         cert = x509.load_pem_x509_certificate(cert_path.read_bytes())
+ 65         key = serialization.load_pem_private_key(key_path.read_bytes(), password=None)
+ 66         return cert, key  # type: ignore[return-value]
+ 67     key = ec.generate_private_key(ec.SECP256R1())
+ 68     name = x509.Name([x509.NameAttribute(NameOID.ORGANIZATION_NAME, "DeskPick"),
+ 69                       x509.NameAttribute(NameOID.COMMON_NAME, "DeskPick Local CA")])
+ 70     now = datetime.now(timezone.utc)
+ 71     cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+ 72             .serial_number(x509.random_serial_number()).not_valid_before(now - timedelta(minutes=5))
+ 73             .not_valid_after(now + timedelta(days=CA_DAYS))
+ 74             .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+ 75             .add_extension(x509.KeyUsage(digital_signature=False, content_commitment=False, key_encipherment=False,
+ 76                                          data_encipherment=False, key_agreement=False, key_cert_sign=True,
+ 77                                          crl_sign=True, encipher_only=False, decipher_only=False), critical=True)
+ 78             .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
+ 79             .sign(key, hashes.SHA256()))
+ 80     _write_key(key_path, key)
+ 81     cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+ 82     print(f"створено центр сертифікації {cert_path}")
+ 83     return cert, key
+ 84 
+ 85 
+ 86 def server_cert_is_valid(path: Path, names: list[str], ca: x509.Certificate) -> bool:
+ 87     """Чи підходить наявний сертифікат: виданий цим CA, охоплює всі імена і не спливає найближчим часом."""
+ 88     if not path.exists():
+ 89         return False
+ 90     cert = x509.load_pem_x509_certificate(path.read_bytes())
+ 91     if cert.issuer != ca.subject:
+ 92         return False
+ 93     if cert.not_valid_after_utc - datetime.now(timezone.utc) < timedelta(days=RENEW_BEFORE_DAYS):
+ 94         return False
+ 95     present = {str(v) for v in cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+ 96                .get_values_for_type(x509.DNSName)}
+ 97     present |= {str(v) for v in cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+ 98                 .get_values_for_type(x509.IPAddress)}
+ 99     return set(names) <= present
+100 
+101 
+102 def issue_server_cert(directory: Path, names: list[str]) -> bool:
+103     """Випускає сертифікат сервера за потреби; повертає True, якщо створено новий."""
+104     ca_cert, ca_key = load_or_create_ca(directory)
+105     cert_path = directory / "server.crt"
+106     if server_cert_is_valid(cert_path, names, ca_cert):
+107         print(f"сертифікат {cert_path} чинний, імена: {', '.join(names)}")
+108         return False
+109     key = ec.generate_private_key(ec.SECP256R1())
+110     now = datetime.now(timezone.utc)
+111     cert = (x509.CertificateBuilder()
+112             .subject_name(x509.Name([x509.NameAttribute(NameOID.ORGANIZATION_NAME, "DeskPick"),
+113                                      x509.NameAttribute(NameOID.COMMON_NAME, names[0])]))
+114             .issuer_name(ca_cert.subject).public_key(key.public_key())
+115             .serial_number(x509.random_serial_number()).not_valid_before(now - timedelta(minutes=5))
+116             .not_valid_after(now + timedelta(days=SERVER_DAYS))
+117             .add_extension(_san(names), critical=False)
+118             .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+119             .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+120             .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), critical=False)
+121             .sign(ca_key, hashes.SHA256()))
+122     _write_key(directory / "server.key", key)
+123     _give_key_to_service(directory / "server.key")
+124     cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+125     print(f"випущено сертифікат {cert_path} до {cert.not_valid_after_utc:%Y-%m-%d}, імена: {', '.join(names)}")
+126     return True
+127 
+128 
+129 def requested_names(extra: list[str]) -> list[str]:
+130     """Імена за замовчуванням + аргументи + DESKPICK_HOSTNAMES (без повторів, порядок збережено)."""
+131     from_env = [n.strip() for n in os.getenv("DESKPICK_HOSTNAMES", "").split(",") if n.strip()]
+132     return list(dict.fromkeys([*DEFAULT_NAMES, *extra, *from_env]))
+133 
+134 
+135 def main() -> None:
+136     if len(sys.argv) < 2:
+137         raise SystemExit(__doc__)
+138     directory = Path(sys.argv[1])
+139     directory.mkdir(parents=True, exist_ok=True)
+140     issue_server_cert(directory, requested_names(sys.argv[2:]))
+141 
+142 
+143 if __name__ == "__main__":
+144     main()
+
+Лістинг В.6 – Початкове налаштування
+Файл deskpick-server/scripts/provision.py
+  1 """Початкове налаштування розгорнутої системи DeskPick (запускається один раз після старту API).
+  2 
+  3 Кроки (усі ідемпотентні – повторний запуск нічого не ламає):
+  4 1) дочекатися готовності API;
+  5 2) зареєструвати адміністратора з облікових даних .env (перший користувач стає адміністратором);
+  6 3) за DEMO_DATA=1 і порожньої бази створити демонстраційний склад, товари, замовлення і робота;
+  7 4) знайти або зареєструвати робота ROBOT_SERIAL і видати йому ключ пристрою;
+  8 5) записати конфігурацію та секрети IoT-клієнта в його каталог даних (ROBOT_HOME);
+  9 6) зареєструвати TLS-сертифікати розгортання в адміністративному реєстрі сертифікатів.
+ 10 
+ 11 Змінні середовища: API_URL, ADMIN_EMAIL, ADMIN_PASSWORD, DEMO_DATA, ROBOT_SERIAL, ROBOT_NAME,
+ 12 ROBOT_HOME, ROBOT_SERVER_URL, ROBOT_UID, CERTS_DIR.
+ 13 """
+ 14 import json
+ 15 import os
+ 16 import secrets
+ 17 import sys
+ 18 import time
+ 19 from pathlib import Path
+ 20 
+ 21 import httpx
+ 22 
+ 23 from seed_demo import login_admin, seed
+ 24 
+ 25 API_URL = os.getenv("API_URL", "http://api:8000").rstrip("/")
+ 26 BASE_URL = API_URL + "/api/v1"
+ 27 CERTS_DIR = Path(os.getenv("CERTS_DIR", "/certs"))
+ 28 ROBOT_HOME = Path(os.getenv("ROBOT_HOME", "/robot"))
+ 29 ROBOT_SERIAL = os.getenv("ROBOT_SERIAL", "DP-0001")
+ 30 
+ 31 
+ 32 def wait_for_api(timeout_s: float = 180) -> None:
+ 33     """Очікує відповіді /health (API застосовує міграції під час запуску)."""
+ 34     deadline = time.monotonic() + timeout_s
+ 35     while True:
+ 36         try:
+ 37             if httpx.get(API_URL + "/health", timeout=3).status_code == 200:
+ 38                 print(f"[ok] API доступний: {API_URL}")
+ 39                 return
+ 40         except httpx.TransportError:
+ 41             pass
+ 42         if time.monotonic() > deadline:
+ 43             raise SystemExit(f"API не відповідає протягом {timeout_s:.0f} с")
+ 44         time.sleep(2)
+ 45 
+ 46 
+ 47 def find_robot(client: httpx.Client) -> dict | None:
+ 48     """Шукає робота за серійним номером."""
+ 49     robots = client.get("/robots", params={"limit": 100}).json()["items"]
+ 50     return next((r for r in robots if r["serial_number"] == ROBOT_SERIAL), None)
+ 51 
+ 52 
+ 53 def ensure_robot(client: httpx.Client) -> tuple[dict, str | None]:
+ 54     """Повертає робота і, якщо робота щойно створено, його ключ пристрою."""
+ 55     warehouses = client.get("/warehouses").json()["items"]
+ 56     if not warehouses and os.getenv("DEMO_DATA", "1") == "1":
+ 57         robot = seed(client, BASE_URL)
+ 58         print("[ok] створено демонстраційні дані: склад 4×6, 6 товарів, 4 замовлення, робот")
+ 59         return robot, robot["device_key"]
+ 60     robot = find_robot(client)
+ 61     if robot is not None:
+ 62         print(f"[ok] робот {robot['serial_number']} (#{robot['id']}) уже зареєстрований")
+ 63         return robot, None
+ 64     if not warehouses:
+ 65         warehouses = [client.post("/warehouses", json={
+ 66             "name": "Склад", "grid_rows": 4, "grid_columns": 6, "cell_pitch_mm": 70,
+ 67             "packing_x_mm": 0, "packing_y_mm": 300, "default_max_weight_g": 300}).raise_for_status().json()]
+ 68     robot = client.post("/robots", json={"warehouse_id": warehouses[0]["id"], "serial_number": ROBOT_SERIAL,
+ 69                                          "name": os.getenv("ROBOT_NAME", "Picker-1")}).raise_for_status().json()
+ 70     print(f"[ok] зареєстровано робота {ROBOT_SERIAL} (#{robot['id']})")
+ 71     return robot, robot["device_key"]
+ 72 
+ 73 
+ 74 def device_key_works(key: str) -> bool:
+ 75     """Перевіряє ключ пристрою запитом GET /device/me."""
+ 76     return httpx.get(BASE_URL + "/device/me", headers={"X-Device-Key": key}, timeout=5).status_code == 200
+ 77 
+ 78 
+ 79 def write_robot_files(device_key: str) -> None:
+ 80     """Записує config.json (лише якщо його ще немає) і secrets.json (зберігаючи токен локального API)."""
+ 81     ROBOT_HOME.mkdir(parents=True, exist_ok=True)
+ 82     config_path, secrets_path = ROBOT_HOME / "config.json", ROBOT_HOME / "secrets.json"
+ 83     if not config_path.exists():
+ 84         config = {
+ 85             "server": {"url": os.getenv("ROBOT_SERVER_URL", "https://proxy"), "ca_cert": "/certs/ca.crt"},
+ 86             "hardware": {"backend": "sim"},
+ 87             "local_api": {"enabled": True, "host": "0.0.0.0", "port": 8443,
+ 88                           "tls_cert": "/certs/server.crt", "tls_key": "/certs/server.key"},
+ 89         }
+ 90         config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
+ 91         print(f"[ok] конфігурація робота: {config_path}")
+ 92     old = json.loads(secrets_path.read_text(encoding="utf-8")) if secrets_path.exists() else {}
+ 93     data = {"device_key": device_key, "local_api_token": old.get("local_api_token") or secrets.token_urlsafe(24)}
+ 94     secrets_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+ 95     secrets_path.chmod(0o600)
+ 96     uid = os.getenv("ROBOT_UID")
+ 97     if uid:
+ 98         for path in (ROBOT_HOME, config_path, secrets_path):
+ 99             os.chown(path, int(uid), int(uid))
+100     print(f"[ok] секрети робота: {secrets_path} (0600)")
+101 
+102 
+103 def register_certificates(client: httpx.Client) -> None:
+104     """Реєструє CA і сертифікат nginx у реєстрі сертифікатів (контроль строку дії в адмін-панелі)."""
+105     for name, filename, purpose in (("deskpick-local-ca", "ca.crt", "ca"), ("nginx-tls", "server.crt", "server")):
+106         path = CERTS_DIR / filename
+107         if not path.exists():
+108             continue
+109         response = client.post("/admin/certificates", data={"name": name, "purpose": purpose},
+110                                files={"file": (filename, path.read_bytes(), "application/x-pem-file")})
+111         if response.status_code == 201:
+112             print(f"[ok] сертифікат {filename} зареєстровано як «{name}», дійсний до {response.json()['not_after'][:10]}")
+113         elif response.status_code == 409:
+114             print(f"[ok] сертифікат {filename} уже зареєстровано")
+115         else:
+116             print(f"[!] не вдалося зареєструвати {filename}: {response.status_code} {response.text[:200]}")
+117 
+118 
+119 def main() -> None:
+120     wait_for_api()
+121     with httpx.Client(base_url=BASE_URL, timeout=30) as client:
+122         login_admin(client)
+123         print(f"[ok] адміністратор: {os.getenv('ADMIN_EMAIL', 'admin@example.com')}")
+124         robot, new_key = ensure_robot(client)
+125         secrets_path = ROBOT_HOME / "secrets.json"
+126         current = json.loads(secrets_path.read_text(encoding="utf-8")).get("device_key") \
+127             if secrets_path.exists() else None
+128         if new_key:
+129             write_robot_files(new_key)
+130         elif current and device_key_works(current):
+131             print("[ok] ключ пристрою робота чинний")
+132         else:
+133             key = client.post(f"/robots/{robot['id']}/rotate-key").raise_for_status().json()["device_key"]
+134             print("[ok] роботу видано новий ключ пристрою")
+135             write_robot_files(key)
+136         register_certificates(client)
+137     print("Початкове налаштування завершено.")
+138 
+139 
+140 if __name__ == "__main__":
+141     try:
+142         main()
+143     except httpx.HTTPStatusError as error:
+144         sys.exit(f"Помилка API: {error.response.status_code} {error.response.text[:300]}")
+
+Лістинг В.7 – Планувальник резервних копій
+Файл deskpick-server/scripts/backup_scheduler.py
+ 1 """Планувальник резервних копій розгорнутої системи DeskPick.
+ 2 
+ 3 Раз на BACKUP_INTERVAL_HOURS годин входить як адміністратор і викликає POST /admin/backups з
+ 4 міткою «scheduled». Кількість збережених копій обмежує сам сервер (налаштування backup_keep), тож
+ 5 каталог копій не росте безкінечно. Перша копія створюється через BACKUP_FIRST_DELAY_MIN хвилин після
+ 6 старту. Збої (сервер перезапускається, мережа) не зупиняють планувальник: спроба повторюється через
+ 7 5 хвилин.
+ 8 
+ 9 Змінні середовища: API_URL, ADMIN_EMAIL, ADMIN_PASSWORD, BACKUP_INTERVAL_HOURS, BACKUP_FIRST_DELAY_MIN.
+10 """
+11 import os
+12 import time
+13 from datetime import datetime, timezone
+14 
+15 import httpx
+16 
+17 API_URL = os.getenv("API_URL", "http://api:8000").rstrip("/") + "/api/v1"
+18 INTERVAL_S = float(os.getenv("BACKUP_INTERVAL_HOURS", "24")) * 3600
+19 FIRST_DELAY_S = float(os.getenv("BACKUP_FIRST_DELAY_MIN", "10")) * 60
+20 RETRY_S = 300
+21 
+22 
+23 def log(message: str) -> None:
+24     print(f"{datetime.now(timezone.utc):%Y-%m-%d %H:%M:%S} UTC  {message}", flush=True)
+25 
+26 
+27 def make_backup() -> dict:
+28     """Створює одну резервну копію від імені адміністратора."""
+29     with httpx.Client(base_url=API_URL, timeout=120) as client:
+30         tokens = client.post("/auth/login", json={"email": os.getenv("ADMIN_EMAIL", "admin@example.com"),
+31                                                   "password": os.getenv("ADMIN_PASSWORD", "Admin12345!")})
+32         tokens.raise_for_status()
+33         client.headers["Authorization"] = f"Bearer {tokens.json()['access_token']}"
+34         response = client.post("/admin/backups", json={"label": "scheduled"})
+35         response.raise_for_status()
+36         return response.json()
+37 
+38 
+39 def main() -> None:
+40     log(f"планувальник запущено: кожні {INTERVAL_S / 3600:g} год, перша копія через {FIRST_DELAY_S / 60:g} хв")
+41     time.sleep(FIRST_DELAY_S)
+42     while True:
+43         try:
+44             info = make_backup()
+45             log(f"копія {info['name']} ({info['size_bytes']} Б, SHA-256 {info['sha256'][:16]}…)")
+46             delay = INTERVAL_S
+47         except (httpx.HTTPError, KeyError, ValueError) as error:
+48             log(f"не вдалося створити копію: {error}; повтор через {RETRY_S // 60} хв")
+49             delay = RETRY_S
+50         time.sleep(delay)
+51 
+52 
+53 if __name__ == "__main__":
+54     main()
+
+Лістинг В.8 – Перевірка розгорнутої системи
+Файл deskpick-server/scripts/verify_deployment.py
+  1 """Перевірка розгорнутої системи DeskPick за головними функціями з Vision & Scope (MF-1…MF-10).
+  2 
+  3 Звертається до системи так само, як зовнішні клієнти: через nginx (HTTPS з перевіркою сертифіката
+  4 власного CA) і до локального API робота (HTTPS + X-Local-Token). Створює невелике тестове
+  5 замовлення, планує його та чекає, поки робот виконає рейс.
+  6 
+  7 Використання (у мережі розгортання): python scripts/verify_deployment.py
+  8 Змінні: PUBLIC_URL (https://proxy), ROBOT_URL (https://robot:8443), CA_CERT (/certs/ca.crt),
+  9 ROBOT_HOME (/robot), ADMIN_EMAIL, ADMIN_PASSWORD.
+ 10 """
+ 11 import json
+ 12 import os
+ 13 import socket
+ 14 import ssl
+ 15 import sys
+ 16 import time
+ 17 from collections.abc import Callable
+ 18 from pathlib import Path
+ 19 from urllib.parse import urlsplit
+ 20 
+ 21 import httpx
+ 22 
+ 23 PUBLIC_URL = os.getenv("PUBLIC_URL", "https://proxy").rstrip("/")
+ 24 ROBOT_URL = os.getenv("ROBOT_URL", "https://robot:8443").rstrip("/")
+ 25 CA_CERT = os.getenv("CA_CERT", "/certs/ca.crt")
+ 26 ROBOT_HOME = Path(os.getenv("ROBOT_HOME", "/robot"))
+ 27 TLS: ssl.SSLContext  # створюється в main(): довіряємо лише власному CA розгортання
+ 28 
+ 29 results: list[tuple[str, bool, str]] = []
+ 30 
+ 31 
+ 32 def check(feature: str, title: str) -> Callable:
+ 33     """Декоратор: виконує перевірку, фіксує результат і не зупиняє решту перевірок у разі збою."""
+ 34     def wrap(func: Callable) -> Callable:
+ 35         def run(*args):
+ 36             try:
+ 37                 detail = func(*args) or ""
+ 38                 results.append((f"{feature} {title}", True, str(detail)))
+ 39                 return True
+ 40             except Exception as error:  # noqa: BLE001 – звіт має містити будь-яку причину збою
+ 41                 results.append((f"{feature} {title}", False, f"{type(error).__name__}: {error}"))
+ 42                 return False
+ 43         return run
+ 44     return wrap
+ 45 
+ 46 
+ 47 def expect(condition: bool, message: str) -> None:
+ 48     if not condition:
+ 49         raise AssertionError(message)
+ 50 
+ 51 
+ 52 # ---------------------------------------------------------------------- інфраструктура
+ 53 @check("INF", "HTTPS, TLS 1.3, перевірка сертифіката CA")
+ 54 def tls_version() -> str:
+ 55     host = urlsplit(PUBLIC_URL).hostname
+ 56     with socket.create_connection((host, 443), timeout=5) as raw, TLS.wrap_socket(raw, server_hostname=host) as tls:
+ 57         version, cipher = tls.version(), tls.cipher()[0]
+ 58     expect(version == "TLSv1.3", f"очікувався TLSv1.3, отримано {version}")
+ 59     return f"{version}, {cipher}"
+ 60 
+ 61 
+ 62 @check("INF", "HTTP перенаправляється на HTTPS, заголовки безпеки")
+ 63 def redirect_and_headers() -> str:
+ 64     plain = httpx.get(PUBLIC_URL.replace("https://", "http://") + "/health", follow_redirects=False, timeout=5)
+ 65     expect(plain.status_code == 301 and plain.headers["location"].startswith("https://"), "немає 301 → https")
+ 66     secure = httpx.get(PUBLIC_URL + "/health", verify=TLS, timeout=5)
+ 67     expect(secure.json() == {"status": "ok"}, "health")
+ 68     hsts = secure.headers.get("strict-transport-security", "")
+ 69     expect("max-age" in hsts and secure.headers.get("x-content-type-options") == "nosniff", "заголовки")
+ 70     return f"301 → {plain.headers['location']}; HSTS: {hsts}"
+ 71 
+ 72 
+ 73 @check("INF", "Swagger UI та OpenAPI доступні через проксі")
+ 74 def docs() -> str:
+ 75     spec = httpx.get(PUBLIC_URL + "/openapi.json", verify=TLS, timeout=10).json()
+ 76     expect(httpx.get(PUBLIC_URL + "/docs", verify=TLS, timeout=10).status_code == 200, "docs")
+ 77     return f"{spec['info']['title']} {spec['info']['version']}, {sum(len(v) for v in spec['paths'].values())} операцій"
+ 78 
+ 79 
+ 80 # ---------------------------------------------------------------------- бізнес-логіка
+ 81 class Context:
+ 82     """Стан між перевірками (клієнт адміністратора, створені об'єкти)."""
+ 83 
+ 84     client: httpx.Client
+ 85     warehouse: dict
+ 86     robot: dict
+ 87     order: dict
+ 88     execution: dict
+ 89     robot_client: httpx.Client
+ 90 
+ 91 
+ 92 ctx = Context()
+ 93 
+ 94 
+ 95 @check("SEC", "Автентифікація: вхід адміністратора, відмова з неправильним паролем")
+ 96 def login() -> str:
+ 97     ctx.client = httpx.Client(base_url=PUBLIC_URL + "/api/v1", verify=TLS, timeout=30)
+ 98     email = os.getenv("ADMIN_EMAIL", "admin@example.com")
+ 99     bad = ctx.client.post("/auth/login", json={"email": email, "password": "wrong-password"})
+100     expect(bad.status_code == 401, f"неправильний пароль → {bad.status_code}")
+101     tokens = ctx.client.post("/auth/login", json={"email": email,
+102                                                   "password": os.getenv("ADMIN_PASSWORD", "Admin12345!")})
+103     tokens.raise_for_status()
+104     ctx.client.headers["Authorization"] = f"Bearer {tokens.json()['access_token']}"
+105     return "JWT отримано, неправильний пароль → 401"
+106 
+107 
+108 @check("MF-1", "Склад: комірки з координатами та залишками")
+109 def warehouse() -> str:
+110     ctx.warehouse = ctx.client.get("/warehouses").json()["items"][0]
+111     cells = ctx.client.get(f"/warehouses/{ctx.warehouse['id']}/cells").json()
+112     products = ctx.client.get("/products", params={"limit": 100}).json()
+113     expect(len(cells) > 0 and products["total"] > 0, "немає комірок або товарів")
+114     return f"«{ctx.warehouse['name']}»: {len(cells)} комірок, {products['total']} товарів"
+115 
+116 
+117 @check("MF-2", "Замовлення: створення")
+118 def create_order() -> str:
+119     products = ctx.client.get("/products", params={"limit": 100}).json()["items"]
+120     light = min(products, key=lambda p: p["unit_weight_g"])
+121     ctx.order = ctx.client.post("/orders", json={
+122         "warehouse_id": ctx.warehouse["id"], "external_ref": f"SMOKE-{int(time.time())}", "priority": 5,
+123         "items": [{"product_id": light["id"], "quantity": 1}]}).raise_for_status().json()
+124     return f"{ctx.order['external_ref']}: {light['sku']} × 1, статус {ctx.order['status']}"
+125 
+126 
+127 @check("MF-3", "Інтелектуальна черга: оцінка S = w1·P + w2·U + w3·A")
+128 def queue() -> str:
+129     entries = ctx.client.get(f"/warehouses/{ctx.warehouse['id']}/queue").json()
+130     mine = next(e for e in entries if e["order_id"] == ctx.order["id"])
+131     return f"замовлення на позиції {mine['position']} з {len(entries)}, S = {mine['components']['score']}"
+132 
+133 
+134 @check("MF-4", "Планування: рейси (FFD), маршрут (NN + 2-opt), вибір робота")
+135 def plan() -> str:
+136     result = ctx.client.post(f"/orders/{ctx.order['id']}/plan", json={}).raise_for_status().json()
+137     expect(result["robot_id"] is not None, "робота не призначено (чи працює контейнер robot?)")
+138     ctx.robot = ctx.client.get(f"/robots/{result['robot_id']}").json()
+139     return f"рейсів {result['trips']}, робот «{ctx.robot['name']}», час переміщень {result['optimized_travel_s']} с"
+140 
+141 
+142 @check("MF-5", "Взаємодія з роботом: IoT-клієнт отримав і виконав завдання")
+143 def execution() -> str:
+144     task = ctx.client.get("/robot-tasks", params={"limit": 100}).json()["items"]
+145     task_id = next(t["id"] for t in task if t["order_id"] == ctx.order["id"])
+146     deadline = time.monotonic() + 120
+147     while time.monotonic() < deadline:
+148         items = ctx.client.get("/executions", params={"task_id": task_id}).json()["items"]
+149         if items and items[0]["result"] is not None:
+150             ctx.execution = ctx.client.get(f"/executions/{items[0]['id']}").json()
+151             expect(ctx.execution["result"] == "success", f"результат {ctx.execution['result']}")
+152             return f"виконання #{ctx.execution['id']}: {ctx.execution['result']}, {ctx.execution['picked_units']} од."
+153         time.sleep(2)
+154     raise TimeoutError("робот не завершив завдання за 120 с")
+155 
+156 
+157 @check("MF-5", "Телеметрія робота надходить")
+158 def telemetry() -> str:
+159     records = ctx.client.get(f"/robots/{ctx.robot['id']}/telemetry", params={"limit": 1}).json()
+160     expect(records, "телеметрії немає")
+161     last, robot = records[0], ctx.client.get(f"/robots/{ctx.robot['id']}").json()
+162     return (f"стан {last['state']}, CPU {last.get('cpu_temperature_c')} °C, ПЗ робота {robot['software_version']}, "
+163             f"останній зв'язок {robot['last_seen_at'][11:19]} UTC")
+164 
+165 
+166 @check("MF-6", "Контроль якості: сканування мітки, перевірка кількості датчиком")
+167 def quality() -> str:
+168     steps = ctx.execution["details"]["steps"]
+169     expect(all(s.get("verified") for s in steps), "кількість не підтверджено")
+170     scans = ctx.client.get("/scans", params={"limit": 5}).json()
+171     count = scans["total"] if isinstance(scans, dict) else len(scans)
+172     return f"кроків підтверджено: {len(steps)}; записів сканування в архіві: {count}"
+173 
+174 
+175 @check("MF-10", "Архів: траєкторія виконання, звіт і пояснення")
+176 def archive() -> str:
+177     trajectory = ctx.execution["trajectory"]
+178     expect(trajectory and trajectory["point_count"] >= 2, "немає траєкторії")
+179     explanation = ctx.client.post(f"/executions/{ctx.execution['id']}/explain").json()
+180     return f"траєкторія: {trajectory['point_count']} точок, {trajectory['length_mm']} мм; пояснення: {explanation['source']}"
+181 
+182 
+183 @check("MF-7", "Аналітика: KPI та ABC-аналіз")
+184 def analytics() -> str:
+185     kpi = ctx.client.get(f"/warehouses/{ctx.warehouse['id']}/kpi").json()
+186     abc = ctx.client.get(f"/warehouses/{ctx.warehouse['id']}/abc-analysis").json()
+187     return f"виконань {kpi['executions_total']}, відібрано {kpi['picked_units']} од., ABC: {len(abc['items'])} товарів"
+188 
+189 
+190 @check("MF-9", "Локалізація: uk/en, метрична/імперська система, часовий пояс")
+191 def localization() -> str:
+192     path = f"/warehouses/{ctx.warehouse['id']}/kpi"
+193     uk = ctx.client.get(path, headers={"Accept-Language": "uk"}).json()["display"]
+194     en = ctx.client.get(path, params={"units": "imperial", "tz": "America/New_York"},
+195                         headers={"Accept-Language": "en"}).json()["display"]
+196     expect(uk["picked_mass"] != en["picked_mass"], "одиниці не перетворено")
+197     return f"uk: {uk['picked_mass']}, {uk['period_to']} | en: {en['picked_mass']}, {en['period_to']}"
+198 
+199 
+200 @check("MF-8", "Адміністрування: налаштування, резервна копія, експорт")
+201 def administration() -> str:
+202     ctx.client.get("/admin/settings").raise_for_status()
+203     backup = ctx.client.post("/admin/backups", json={"label": "smoke"}).raise_for_status().json()
+204     export = ctx.client.get("/admin/export/products", params={"format": "csv"})
+205     export.raise_for_status()
+206     return f"копія {backup['name']} ({backup['size_bytes']} Б); експорт товарів CSV: {len(export.text.splitlines()) - 1} рядків"
+207 
+208 
+209 @check("MF-8", "Сертифікати розгортання в реєстрі, журнал аудиту, стан системи")
+210 def certificates() -> str:
+211     certs = ctx.client.get("/admin/certificates").json()
+212     expect(any(c["name"] == "nginx-tls" for c in certs), "сертифікат nginx не зареєстровано")
+213     audit = ctx.client.get("/admin/audit-log", params={"limit": 1}).json()
+214     status = ctx.client.get("/admin/system/status").json()
+215     return (f"сертифікатів {len(certs)} ({', '.join(c['name'] + ': ' + c['status'] for c in certs)}); "
+216             f"записів аудиту {audit['total']}; версія {status.get('version')}")
+217 
+218 
+219 # ---------------------------------------------------------------------- налаштування IoT-клієнта
+220 @check("IoT", "Локальний API робота: HTTPS, токен, стан")
+221 def robot_api() -> str:
+222     token = json.loads((ROBOT_HOME / "secrets.json").read_text(encoding="utf-8"))["local_api_token"]
+223     ctx.robot_client = httpx.Client(base_url=ROBOT_URL, verify=TLS, timeout=30,
+224                                     headers={"X-Local-Token": token})
+225     expect(httpx.get(ROBOT_URL + "/status", verify=TLS, timeout=5).status_code == 401, "доступ без токена")
+226     status = ctx.robot_client.get("/status").json()
+227     return f"без токена → 401; ПЗ {status['version']}, безпека {status['safety']}, буфер {status['outbox']}"
+228 
+229 
+230 @check("IoT", "Зміна налаштувань робота з перевіркою значень")
+231 def robot_config() -> str:
+232     invalid = ctx.robot_client.patch("/config", json={"sensor.median_window": 4})
+233     expect(invalid.status_code == 422, f"некоректне значення → {invalid.status_code}")
+234     speed = ctx.robot_client.get("/config").json()["hardware"]["max_speed_mm_s"]
+235     changed = ctx.robot_client.patch("/config", json={"hardware.max_speed_mm_s": 90}).json()
+236     ctx.robot_client.patch("/config", json={"hardware.max_speed_mm_s": speed})
+237     return f"некоректне → 422; швидкість {speed} → {changed['config']['hardware']['max_speed_mm_s']} → {speed}"
+238 
+239 
+240 def main() -> int:
+241     global TLS
+242     TLS = ssl.create_default_context(cafile=CA_CERT)
+243     for step in (tls_version, redirect_and_headers, docs, login, warehouse, create_order, queue, plan,
+244                  execution, telemetry, quality, archive, analytics, localization, administration,
+245                  certificates, robot_api, robot_config):
+246         step()
+247     width = max(len(name) for name, _, _ in results)
+248     for name, ok, detail in results:
+249         print(f"{'✓' if ok else '✗'} {name.ljust(width)}  {detail}")
+250     failed = sum(1 for _, ok, _ in results if not ok)
+251     print(f"\nПеревірок: {len(results)}, успішно: {len(results) - failed}, помилок: {failed}")
+252     return 1 if failed else 0
+253 
+254 
+255 if __name__ == "__main__":
+256     sys.exit(main())
+
+Лістинг В.9 – Образи серверної частини та IoT-клієнта
+Файл deskpick-server/Dockerfile
+ 1 FROM python:3.13-slim
+ 2 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+ 3 WORKDIR /app
+ 4 COPY requirements.txt .
+ 5 RUN pip install --no-cache-dir -r requirements.txt
+ 6 COPY . .
+ 7 # Сервер працює від імені непривілейованого користувача; /data – томи резервних копій і медіафайлів.
+ 8 RUN useradd --system --uid 10000 --home-dir /app deskpick \
+ 9     && mkdir -p /data/backups /data/media && chown -R deskpick /data
+10 USER deskpick
+11 EXPOSE 8000
+12 HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=5 \
+13     CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"
+14 CMD ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+Файл deskpick-iot/Dockerfile
+ 1 # IoT-клієнт у режимі симулятора (для розгортання демонстраційного стенда).
+ 2 # На Raspberry Pi клієнт встановлюється безпосередньо: pip install ".[rpi]" (див. README.md).
+ 3 FROM python:3.13-slim
+ 4 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 DESKPICK_HOME=/data/robot
+ 5 WORKDIR /app
+ 6 COPY pyproject.toml README.md ./
+ 7 COPY deskpick_iot ./deskpick_iot
+ 8 RUN pip install --no-cache-dir . \
+ 9     && useradd --system --uid 10001 --home-dir /data robot \
+10     && mkdir -p /data/robot && chown -R robot /data
+11 USER robot
+12 EXPOSE 8443
+13 CMD ["deskpick-iot", "run"]

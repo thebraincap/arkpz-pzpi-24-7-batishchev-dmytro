@@ -1,0 +1,57 @@
+@startuml sequence_planning
+skinparam defaultFontName "DejaVu Sans"
+skinparam defaultFontSize 11
+skinparam sequenceMessageAlign left
+skinparam monochrome true
+autonumber
+title Діаграма взаємодії: планування замовлення та його виконання роботом
+
+actor "Менеджер" as M
+participant "Веб-клієнт" as W
+participant "API\n(planning.py)" as API
+participant "PlanningService" as PS
+participant "packing /\nrouting" as ALG
+participant "TaskRepository" as TR
+database "PostgreSQL" as DB
+participant "IoT-клієнт\n(Raspberry Pi)" as IOT
+
+M -> W : «Запланувати наступне»
+W -> API : POST /warehouses/1/plan-next\nAuthorization: Bearer
+API -> API : require_roles(admin, manager)
+API -> PS : plan_next(warehouse_id, user)
+PS -> DB : SELECT orders (new, awaiting_stock)\nSELECT SUM(quantity − reserved)
+PS -> PS : score_order() для кожного\nS = w1·P + w2·U + w3·A
+PS -> PS : сортування черги
+PS -> DB : SELECT robots (idle/busy, без e-stop)
+PS -> PS : select_robot(): мінімальне навантаження
+PS -> TR : _allocate(product, quantity)
+TR -> DB : SELECT stock_items … FOR UPDATE\nUPDATE reserved_quantity
+TR --> PS : [(cell_id, quantity)]
+PS -> ALG : first_fit_decreasing(lines, max_payload_g)
+ALG --> PS : рейси
+loop для кожного рейсу
+  PS -> ALG : optimize_route(packing point, cells, v)
+  ALG -> ALG : nearest_neighbour()\ntwo_opt()
+  ALG --> PS : порядок, час, довжина
+  PS -> DB : INSERT robot_tasks, task_steps
+end
+PS -> DB : UPDATE orders SET status='queued'\nCOMMIT
+PS --> API : PlanResult
+API -> DB : INSERT audit_log
+API --> W : 200 PlanRead (рейси, економія %, задачі)
+W --> M : маршрут і призначений робот
+
+IOT -> API : GET /device/tasks/next\nX-Device-Key
+API -> DB : SELECT robot_tasks WHERE robot_id, status='assigned'
+API --> IOT : 200 TaskRead (кроки в порядку маршруту)
+IOT -> API : POST /device/tasks/{id}/start
+API --> IOT : 200 execution
+IOT -> API : POST /device/executions/{id}/finish\n(result, trajectory)
+API -> TR : finish()
+TR -> DB : UPDATE stock_items, robot_tasks, orders\nINSERT trajectories
+alt result ≠ success
+  API -> API : rule_based_text(failure_facts)
+  API -> DB : UPDATE task_executions SET explanation
+end
+API --> IOT : 200 ExecutionDetail
+@enduml

@@ -1,0 +1,157 @@
+# Розгортання програмної системи DeskPick: PostgreSQL, API, nginx (HTTPS, TLS 1.3),
+# IoT-клієнт робота (симулятор), планувальник резервних копій і початкове налаштування.
+# Запуск: deploy.ps1 (Windows) або deploy.sh (Linux/macOS); параметри – у файлі .env.
+name: deskpick
+
+x-server-image: &server-image
+  image: deskpick/server:0.5.0
+  build: ../deskpick-server
+
+x-admin-env: &admin-env
+  API_URL: http://api:8000
+  ADMIN_EMAIL: ${ADMIN_EMAIL}
+  ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+
+services:
+  certs:                      # одноразово: власний CA і сертифікат сервера в ./certs
+    <<: *server-image
+    user: "0"
+    command: ["python", "scripts/gen_certs.py", "/certs"]
+    environment:
+      DESKPICK_HOSTNAMES: ${DESKPICK_HOSTNAMES:-}
+      CERT_KEY_UID: "10001"   # ключ читає локальний API робота (користувач robot)
+    volumes: ["./certs:/certs"]
+    healthcheck: {disable: true}
+    restart: "no"
+
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: deskpick
+      POSTGRES_USER: deskpick
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    networks: [backend]       # база недоступна ззовні
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U deskpick -d deskpick"]
+      interval: 3s
+      retries: 20
+    restart: unless-stopped
+
+  api:
+    <<: *server-image
+    command: ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2 --proxy-headers --forwarded-allow-ips '*'"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://deskpick:${POSTGRES_PASSWORD}@db:5432/deskpick
+      JWT_SECRET: ${JWT_SECRET}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      CORS_ORIGINS: https://localhost
+      MEDIA_DIR: /data/media
+      BACKUP_DIR: /data/backups
+    volumes: ["appdata:/data"]
+    networks: [backend, frontend]
+    depends_on:
+      db: {condition: service_healthy}
+    restart: unless-stopped
+
+  provision:                  # одноразово: адміністратор, демо-дані, робот і його ключ, реєстр сертифікатів
+    <<: *server-image
+    user: "0"
+    command: ["python", "scripts/provision.py"]
+    environment:
+      <<: *admin-env
+      DEMO_DATA: ${DEMO_DATA:-1}
+      ROBOT_SERIAL: DP-0001
+      ROBOT_SERVER_URL: https://proxy
+      ROBOT_HOME: /robot
+      ROBOT_UID: "10001"
+      CERTS_DIR: /certs
+    volumes: ["./certs:/certs:ro", "robotdata:/robot"]
+    networks: [backend]
+    healthcheck: {disable: true}
+    depends_on:
+      api: {condition: service_healthy}
+      certs: {condition: service_completed_successfully}
+    restart: "no"
+
+  proxy:
+    image: nginx:1.30-alpine
+    environment:
+      PUBLIC_HTTPS_PORT: ${HTTPS_PORT:-443}
+    ports:
+      - "${HTTPS_PORT:-443}:443"
+      - "${HTTP_PORT:-80}:80"
+    volumes:
+      - ./nginx/deskpick.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ./certs:/etc/nginx/certs:ro
+    networks:
+      frontend:
+        aliases: [proxy]
+    depends_on:
+      api: {condition: service_healthy}
+      certs: {condition: service_completed_successfully}
+    restart: unless-stopped
+
+  robot:                      # IoT-клієнт (симулятор обладнання) – звертається до сервера через nginx (HTTPS)
+    image: deskpick/iot:0.5.0
+    build: ../deskpick-iot
+    volumes: ["robotdata:/data/robot", "./certs:/certs:ro"]
+    ports: ["127.0.0.1:${ROBOT_API_PORT:-8443}:8443"]   # локальний API – лише з цього комп'ютера
+    networks: [frontend]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import ssl, urllib.request; urllib.request.urlopen('https://127.0.0.1:8443/health', context=ssl._create_unverified_context(), timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    depends_on:
+      provision: {condition: service_completed_successfully}
+      proxy: {condition: service_started}
+    restart: unless-stopped
+
+  backup:                     # резервна копія БД кожні BACKUP_INTERVAL_HOURS годин
+    <<: *server-image
+    command: ["python", "scripts/backup_scheduler.py"]
+    environment:
+      <<: *admin-env
+      BACKUP_INTERVAL_HOURS: ${BACKUP_INTERVAL_HOURS:-24}
+      BACKUP_FIRST_DELAY_MIN: ${BACKUP_FIRST_DELAY_MIN:-10}
+    networks: [backend]
+    healthcheck: {disable: true}   # перевірка стану образу сервера стосується лише служби api
+    depends_on:
+      provision: {condition: service_completed_successfully}
+    restart: unless-stopped
+
+  order:                      # демонстрація: створити й спланувати замовлення – docker compose run --rm order
+    <<: *server-image
+    profiles: ["tools"]
+    command: ["python", "scripts/plan_next.py", "--url", "http://api:8000", "--new"]
+    environment:
+      ADMIN_EMAIL: ${ADMIN_EMAIL}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+    networks: [backend]
+    healthcheck: {disable: true}
+
+  smoke:                      # перевірка розгорнутої системи: docker compose run --rm smoke
+    <<: *server-image
+    profiles: ["test"]
+    user: "0"
+    command: ["python", "scripts/verify_deployment.py"]
+    environment:
+      ADMIN_EMAIL: ${ADMIN_EMAIL}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+      PUBLIC_URL: https://proxy
+      ROBOT_URL: https://robot:8443
+      CA_CERT: /certs/ca.crt
+      ROBOT_HOME: /robot
+    volumes: ["./certs:/certs:ro", "robotdata:/robot:ro"]
+    networks: [frontend]
+    healthcheck: {disable: true}
+
+networks:
+  backend:
+  frontend:
+
+volumes:
+  pgdata:
+  appdata:
+  robotdata:

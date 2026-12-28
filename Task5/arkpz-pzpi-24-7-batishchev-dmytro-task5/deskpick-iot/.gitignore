@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+# Дані пристрою: секрети, буфер і локальна конфігурація не потрапляють у репозиторій
+.deskpick-iot/
+secrets.json
+outbox.sqlite3*
+*.key
+*.crt

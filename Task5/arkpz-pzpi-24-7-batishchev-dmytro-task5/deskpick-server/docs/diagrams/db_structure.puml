@@ -1,0 +1,267 @@
+@startuml db_structure
+skinparam defaultFontName "DejaVu Sans Mono"
+skinparam defaultFontSize 11
+skinparam shadowing false
+skinparam linetype ortho
+hide circle
+hide empty methods
+left to right direction
+entity "products" as products {
+  {field} PK **id** : INTEGER NOT NULL
+  {field} sku : VARCHAR(40) NOT NULL
+  {field} name : VARCHAR(200) NOT NULL
+  {field} unit_weight_g : NUMERIC(8, 2) NOT NULL
+  {field} weight_tolerance_pct : NUMERIC(4, 1) NOT NULL
+  {field} length_mm : INTEGER
+  {field} width_mm : INTEGER
+  {field} height_mm : INTEGER
+  {field} created_at : TIMESTAMP WITH TIME ZONE NOT NULL
+  {field} updated_at : TIMESTAMP WITH TIME ZONE NOT NULL
+}
+entity "system_settings" as system_settings {
+  {field} PK **key** : VARCHAR(60) NOT NULL
+  {field} value : JSON NOT NULL
+  {field} updated_at : TIMESTAMP WITH TIME ZONE NOT NULL
+}
+entity "users" as users {
+  {field} PK **id** : INTEGER NOT NULL
+  {field} email : VARCHAR(255) NOT NULL
+  {field} password_hash : VARCHAR(255) NOT NULL
+  {field} full_name : VARCHAR(120) NOT NULL
+  {field} role : VARCHAR(20) NOT NULL
+  {field} locale : VARCHAR(5) NOT NULL
+  {field} time_zone : VARCHAR(64) NOT NULL
+  {field} unit_system : VARCHAR(10) NOT NULL
+  {field} is_active : BOOLEAN NOT NULL
+  {field} created_at : TIMESTAMP WITH TIME ZONE NOT NULL
+  {field} updated_at : TIMESTAMP WITH TIME ZONE NOT NULL
+}
+entity "warehouses" as warehouses {
+  {field} PK **id** : INTEGER NOT NULL
+  {field} name : VARCHAR(100) NOT NULL
+  {field} description : VARCHAR(500)
+  {field} time_zone : VARCHAR(64) NOT NULL
+  {field} grid_rows : INTEGER NOT NULL
+  {field} grid_columns : INTEGER NOT NULL
+  {field} cell_pitch_mm : INTEGER NOT NULL
+  {field} packing_x_mm : INTEGER NOT NULL
+  {field} packing_y_mm : INTEGER NOT NULL
+  {field} created_at : TIMESTAMP WITH TIME ZONE NOT NULL
+  {field} updated_at : TIMESTAMP WITH TIME ZONE NOT NULL
+}
+entity "audit_log" as audit_log {
+  {field} PK **id** : INTEGER NOT NULL
+  {field} FK user_id : INTEGER
+  {field} action : VARCHAR(40) NOT NULL
+  {field} entity : VARCHAR(40) NOT NULL
+  {field} entity_id : INTEGER
+  {field} details : JSON
+  {field} created_at : TIMESTAMP WITH TIME ZONE NOT NULL
+}
+entity "cells" as cells {
+  {field} PK **id** : INTEGER NOT NULL
+  {field} FK warehouse_id : INTEGER NOT NULL
+  {field} code : VARCHAR(10) NOT NULL
+  {field} label_code : VARCHAR(40) NOT NULL
+  {field} row : INTEGER NOT NULL
+  {field} column : INTEGER NOT NULL
+  {field} x_mm : INTEGER NOT NULL
+  {field} y_mm : INTEGER NOT NULL
+  {field} max_weight_g : INTEGER NOT NULL
+  {field} capacity_units : INTEGER NOT NULL
+  {field} is_active : BOOLEAN NOT NULL
+  {field} created_at : TIMESTAMP WITH TIME ZONE NOT NULL
+  {field} updated_at : TIMESTAMP WITH TIME ZONE NOT NULL
+}
+entity "orders" as orders {
+  {field} PK **id** : INTEGER NOT NULL
+  {field} FK warehouse_id : INTEGER NOT NULL
+  {field} external_ref : VARCHAR(60)
+  {field} customer_name : VARCHAR(120)
+  {field} priority : INTEGER NOT NULL
+  {field} deadline_at : TIMESTAMP WITH TIME ZONE
+  {field} status : VARCHAR(20) NOT NULL
+  {field} priority_score : FLOAT
+  {field} FK created_by_id : INTEGER
+  {field} queued_at : TIMESTAMP WITH TIME ZONE
+  {field} completed_at : TIMESTAMP WITH TIME ZONE
+  {field} created_at : TIMESTAMP WITH TIME ZONE NOT NULL
+  {field} updated_at : TIMESTAMP WITH TIME ZONE NOT NULL
+}
+entity "robots" as robots {
+  {field} PK **id** : INTEGER NOT NULL
+  {field} FK warehouse_id : INTEGER NOT NULL
+  {field} serial_number : VARCHAR(40) NOT NULL
+  {field} name : VARCHAR(100) NOT NULL
+  {field} status : VARCHAR(20) NOT NULL
+  {field} max_payload_g : INTEGER NOT NULL
+  {field} max_speed_mm_s : INTEGER NOT NULL
+  {field} workspace_x_mm : INTEGER NOT NULL
+  {field} workspace_y_mm : INTEGER NOT NULL
+  {field} workspace_z_mm : INTEGER NOT NULL
+  {field} emergency_stopped : BOOLEAN NOT NULL
+  {field} software_version : VARCHAR(20)
+  {field} device_key_hash : VARCHAR(64) NOT NULL
+  {field} last_seen_at : TIMESTAMP WITH TIME ZONE
+  {field} created_at : TIMESTAMP WITH TIME ZONE NOT NULL
+  {field} updated_at : TIMESTAMP WITH TIME ZONE NOT NULL
+}
+entity "calibration_runs" as calibration_runs {
+  {field} PK **id** : INTEGER NOT NULL
+  {field} FK robot_id : INTEGER NOT NULL
+  {field} FK requested_by_id : INTEGER
+  {field} status : VARCHAR(20) NOT NULL
+  {field} started_at : TIMESTAMP WITH TIME ZONE
+  {field} finished_at : TIMESTAMP WITH TIME ZONE
+  {field} result : JSON
+  {field} created_at : TIMESTAMP WITH TIME ZONE NOT NULL
+  {field} updated_at : TIMESTAMP WITH TIME ZONE NOT NULL
+}
+entity "order_items" as order_items {
+  {field} PK **id** : INTEGER NOT NULL
+  {field} FK order_id : INTEGER NOT NULL
+  {field} FK product_id : INTEGER NOT NULL
+  {field} quantity : INTEGER NOT NULL
+  {field} picked_quantity : INTEGER NOT NULL
+  {field} confirmed_quantity : INTEGER
+  {field} FK confirmed_by_id : INTEGER
+  {field} confirmed_at : TIMESTAMP WITH TIME ZONE
+}
+entity "robot_events" as robot_events {
+  {field} PK **id** : INTEGER NOT NULL
+  {field} FK robot_id : INTEGER NOT NULL
+  {field} event_type : VARCHAR(20) NOT NULL
+  {field} x_mm : FLOAT
+  {field} y_mm : FLOAT
+  {field} z_mm : FLOAT
+  {field} details : JSON
+  {field} created_at : TIMESTAMP WITH TIME ZONE NOT NULL
+}
+entity "robot_tasks" as robot_tasks {
+  {field} PK **id** : INTEGER NOT NULL
+  {field} FK warehouse_id : INTEGER NOT NULL
+  {field} FK order_id : INTEGER NOT NULL
+  {field} FK robot_id : INTEGER
+  {field} status : VARCHAR(20) NOT NULL
+  {field} priority : INTEGER NOT NULL
+  {field} assigned_manually : BOOLEAN NOT NULL
+  {field} FK assigned_by_id : INTEGER
+  {field} planned_distance_mm : FLOAT
+  {field} planned_duration_s : FLOAT
+  {field} started_at : TIMESTAMP WITH TIME ZONE
+  {field} finished_at : TIMESTAMP WITH TIME ZONE
+  {field} created_at : TIMESTAMP WITH TIME ZONE NOT NULL
+  {field} updated_at : TIMESTAMP WITH TIME ZONE NOT NULL
+}
+entity "stock_items" as stock_items {
+  {field} PK **id** : INTEGER NOT NULL
+  {field} FK cell_id : INTEGER NOT NULL
+  {field} FK product_id : INTEGER NOT NULL
+  {field} quantity : INTEGER NOT NULL
+  {field} reserved_quantity : INTEGER NOT NULL
+  {field} created_at : TIMESTAMP WITH TIME ZONE NOT NULL
+  {field} updated_at : TIMESTAMP WITH TIME ZONE NOT NULL
+}
+entity "telemetry_records" as telemetry_records {
+  {field} PK **id** : INTEGER NOT NULL
+  {field} FK robot_id : INTEGER NOT NULL
+  {field} recorded_at : TIMESTAMP WITH TIME ZONE NOT NULL
+  {field} state : VARCHAR(20) NOT NULL
+  {field} x_mm : FLOAT
+  {field} y_mm : FLOAT
+  {field} z_mm : FLOAT
+  {field} distance_mm : FLOAT
+  {field} cpu_temperature_c : FLOAT
+  {field} error_code : VARCHAR(40)
+  {field} extra : JSON
+}
+entity "discrepancies" as discrepancies {
+  {field} PK **id** : INTEGER NOT NULL
+  {field} FK order_item_id : INTEGER NOT NULL
+  {field} FK reported_by_id : INTEGER
+  {field} kind : VARCHAR(20) NOT NULL
+  {field} expected_quantity : INTEGER NOT NULL
+  {field} actual_quantity : INTEGER
+  {field} comment : VARCHAR(500)
+  {field} photo_path : VARCHAR(255)
+  {field} status : VARCHAR(20) NOT NULL
+  {field} resolution : VARCHAR(500)
+  {field} resolved_at : TIMESTAMP WITH TIME ZONE
+  {field} created_at : TIMESTAMP WITH TIME ZONE NOT NULL
+  {field} updated_at : TIMESTAMP WITH TIME ZONE NOT NULL
+}
+entity "scans" as scans {
+  {field} PK **id** : INTEGER NOT NULL
+  {field} source : VARCHAR(20) NOT NULL
+  {field} FK robot_id : INTEGER
+  {field} FK user_id : INTEGER
+  {field} FK task_id : INTEGER
+  {field} FK cell_id : INTEGER
+  {field} scanned_code : VARCHAR(60) NOT NULL
+  {field} matched : BOOLEAN NOT NULL
+  {field} distance_mm : FLOAT
+  {field} image_path : VARCHAR(255)
+  {field} created_at : TIMESTAMP WITH TIME ZONE NOT NULL
+}
+entity "task_executions" as task_executions {
+  {field} PK **id** : INTEGER NOT NULL
+  {field} FK task_id : INTEGER NOT NULL
+  {field} FK robot_id : INTEGER
+  {field} started_at : TIMESTAMP WITH TIME ZONE NOT NULL
+  {field} finished_at : TIMESTAMP WITH TIME ZONE
+  {field} result : VARCHAR(20)
+  {field} picked_units : INTEGER NOT NULL
+  {field} error_code : VARCHAR(40)
+  {field} details : JSON
+  {field} explanation : TEXT
+}
+entity "task_steps" as task_steps {
+  {field} PK **id** : INTEGER NOT NULL
+  {field} FK task_id : INTEGER NOT NULL
+  {field} FK order_item_id : INTEGER NOT NULL
+  {field} FK cell_id : INTEGER NOT NULL
+  {field} sequence_no : INTEGER NOT NULL
+  {field} quantity : INTEGER NOT NULL
+  {field} status : VARCHAR(20) NOT NULL
+  {field} attempts : INTEGER NOT NULL
+}
+entity "trajectories" as trajectories {
+  {field} PK **id** : INTEGER NOT NULL
+  {field} FK execution_id : INTEGER NOT NULL
+  {field} points : JSON NOT NULL
+  {field} point_count : INTEGER NOT NULL
+  {field} length_mm : FLOAT NOT NULL
+  {field} duration_s : FLOAT NOT NULL
+  {field} recorded_at : TIMESTAMP WITH TIME ZONE NOT NULL
+}
+users |o--o{ audit_log
+warehouses ||--o{ cells
+warehouses ||--o{ orders
+users |o--o{ orders
+warehouses ||--o{ robots
+users |o--o{ calibration_runs
+robots ||--o{ calibration_runs
+products ||--o{ order_items
+users |o--o{ order_items
+orders ||--o{ order_items
+robots ||--o{ robot_events
+users |o--o{ robot_tasks
+robots |o--o{ robot_tasks
+warehouses ||--o{ robot_tasks
+orders ||--o{ robot_tasks
+products ||--o{ stock_items
+cells ||--o| stock_items
+robots ||--o{ telemetry_records
+order_items ||--o{ discrepancies
+users |o--o{ discrepancies
+robot_tasks |o--o{ scans
+robots |o--o{ scans
+users |o--o{ scans
+cells |o--o{ scans
+robot_tasks ||--o{ task_executions
+robots |o--o{ task_executions
+robot_tasks ||--o{ task_steps
+cells ||--o{ task_steps
+order_items ||--o{ task_steps
+task_executions ||--o| trajectories
+@enduml

@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "deskpick-iot"
+dynamic = ["version"]
+description = "IoT-клієнт настільного робота-комплектувальника DeskPick (Raspberry Pi)"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = ["httpx==0.29.0"]
+
+[project.optional-dependencies]
+rpi = ["gpiozero==2.0.1.post3", "adafruit-circuitpython-vl53l0x==3.6.19", "opencv-python-headless==5.1.0.95"]
+dev = ["pytest==9.1.1", "cryptography==50.0.1"]
+
+[project.scripts]
+deskpick-iot = "deskpick_iot.cli:main_entry"
+
+[tool.setuptools.dynamic]
+version = {attr = "deskpick_iot.__version__"}
+
+[tool.setuptools.packages.find]
+include = ["deskpick_iot*"]
+
+[tool.setuptools.package-data]
+deskpick_iot = ["locales/*.json"]
